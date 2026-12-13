@@ -104,6 +104,11 @@ fn typed_word(
     romanized: bool,
     draw: &mut Draw,
 ) -> (String, GoldWord) {
+    // Drawn in key order, not index order: reordering the index (a
+    // frequency tie broken differently) must not change what is typed, or
+    // `compare` could not pair the runs.
+    let mut readings: Vec<&(String, f64)> = readings.iter().collect();
+    readings.sort_by(|a, b| a.0.cmp(&b.0));
     let total: f64 = readings.iter().map(|(_, s)| s).sum();
     let mut pick = draw.next() * total;
     let key = readings

@@ -22,8 +22,9 @@
 # missing: after changing DICT_CSV or the dictionary, run `make index script`
 # first. Pinned files are downloaded once per pinned commit.
 # `make compare BASE=<dir> NEW=<dir>` pairs two runs' rows (EVAL_DIR=<dir>
-# makes `make eval` write a run elsewhere); it refuses runs that typed
-# different input, so compare runs of the same index.
+# makes `make eval` write a run elsewhere); pairs that typed different
+# input are left out, and runs where over 1 % did (another dictionary or
+# corpus) are refused.
 #
 # `make script` learns the Hàn-Lô lām script choice from 台文通訊BONG報
 # (tsbp) in taigikeyboard/taigi-corpus at TSBP_COMMIT, downloaded once per

@@ -152,11 +152,21 @@ fn flush_roman(roman: &mut String, index: &Index, items: &mut Vec<Item>) {
         match token.kind {
             TokenKind::Space => {}
             TokenKind::Word => {
-                let key = token
+                // The reading as the author spelled it when the dictionary
+                // has it (`sionn` is sionn1, though Khiin counts sionn1 and
+                // sionn7 alike); else the converter's first.
+                let keys: Vec<String> = token
                     .candidates
-                    .first()
-                    .and_then(|c| parse_reading(&c.tl))
-                    .map(|s| reading_key(&s));
+                    .iter()
+                    .filter_map(|c| parse_reading(&c.tl))
+                    .map(|s| reading_key(&s))
+                    .collect();
+                let written = parse_reading(&token.surface).map(|s| reading_key(&s));
+                let key = keys
+                    .iter()
+                    .find(|k| Some(*k) == written.as_ref())
+                    .or(keys.first())
+                    .cloned();
                 match key {
                     Some(key) => items.push(Item::Word {
                         surface: token.surface.clone(),
@@ -256,6 +266,28 @@ mod tests {
                 Item::Break,               // `happy` is no dictionary reading
                 word("我", "gua2", false),
             ]
+        );
+    }
+
+    #[test]
+    fn a_romanized_word_keeps_the_reading_its_author_spelled() {
+        // 尚 siōnn listed first: the converter's first candidate for the
+        // toneless `sionn` would be sionn7.
+        let tsv = "尚\tsiōnn\t10\n箱\tsionn\t10\n";
+        let index = Index::from_tsv(tsv).unwrap();
+        let reader = HanjiReader::from_index_tsv(tsv);
+        assert_eq!(convert(&index, "sionn").tokens[0].candidates[0].hanzi, "尚");
+        // Each alone: a stretch with any tone mark is read tone for tone by
+        // the converter already; only a toneless stretch needs the spelling.
+        // trace: `sionn` parses to sionn1 (unmarked = tone 1) → 箱's reading;
+        // `siōnn` to sionn7.
+        assert_eq!(
+            items("sionn", &index, &reader),
+            [word("sionn", "sionn1", true)]
+        );
+        assert_eq!(
+            items("siōnn", &index, &reader),
+            [word("siōnn", "sionn7", true)]
         );
     }
 }
