@@ -1,0 +1,100 @@
+# Roadmap: romanization → words → Hanji
+
+The page changes direction: the reader types romanization only (TL or POJ;
+tone marks, tone digits or no tones; spaces or none, e.g. `guabehkhitsiahpng`),
+and the converter segments it into words and writes each word in Hanji. The
+Han-Lo → Tâi-lô mode is removed (USER 2026-12-13: keep romanization → Hanji
+only).
+
+This repository is an experiment: an approach that tests well here is a
+reference for the TaigiKeyboard engine, which keeps its own implementation
+(USER 2026-12-13).
+
+## Phases
+
+| # | Phase | Status |
+|---|---|---|
+| 0 | Roadmap (this file) | Merged |
+| 1 | Evaluation harness, Han-Lo → TL (PR #1) | Awaiting merge |
+| 2 | Evaluation for romanization → Hanji: Kautian Tâi-lô in (toned and toneless), Kautian Hanji expected | Pending |
+| 3 | Converter v1: input normalization (TL / POJ, marks / digits / none), syllabification of spaceless input, reading-keyed word lattice, unigram Viterbi; page switched to the new direction | Pending |
+| 4 | `(hanzi, tl)` word bigram with backoff, trained on iCorpus Hanji–Tâi-lô (CC BY 4.0) | Pending |
+| 5 | Reading-constrained rescoring with a character n-gram trained on plain Hanji text (permissive / share-alike sources) | Pending |
+| 6 | Candidate: small non-autoregressive model (CTC), only once phases 4–5 show where a dictionary model stops | Not planned |
+
+Every phase reports the Phase 2 dev numbers before and after; holdout only at
+milestones.
+
+## Phase notes
+
+### 2. Evaluation for romanization → Hanji
+
+- Input: each Kautian sentence's Tâi-lô, in three forms — as written, tone
+  marks removed, and tone marks and spaces removed (continuous typing).
+- Expected: the sentence's Hanji. Metrics: character accuracy over aligned
+  sentences, sentence exact match, word-boundary F1 against Kautian's word
+  items.
+- Same dev / holdout split as phase 1 (by headword). Kautian sentences stay
+  evaluation-only (CC BY-ND; USER 2026-12-13).
+- Open: Hanji variants (台 / 臺) count as errors in v1; a variant-aware score
+  is a later option.
+
+### 3. Converter v1
+
+Shape follows akaza's lattice: every dictionary reading that matches at a
+position becomes a node, unigram cost, Viterbi
+(`references/akaza/libakaza/src/graph/segmenter.rs:61-110`,
+`graph/graph_resolver.rs:121-200`, cost `libakaza/src/cost.rs:2-16`).
+
+- Input normalization: lowercase, NFD → tone from marks or digits, POJ
+  spellings mapped to TL syllables (`ch`→`ts`, `o͘`→`oo`, `ⁿ`→`nn`,
+  `oa`→`ua`, `oe`→`ue`, `ek`→`ik`, `eng`→`ing`), tone kept when given.
+- Syllabification: the syllable inventory is every syllable of the index's
+  TL readings; spaceless input is cut at every inventory syllable, and the
+  lattice — not a greedy cut — decides.
+- Index: keyed by toneless syllable sequence; a node whose tones disagree with
+  typed tones is dropped, a toneless syllable matches any tone.
+- Cost: `-ln((freq+1)/(total+1))` as today, plus a fixed penalty for a
+  toneless match when a toned reading was typed nowhere (mozc's key-correction
+  pattern, `references/mozc/src/converter/key_corrector.cc:510-518`) — tuned
+  on dev.
+- A run no dictionary reading covers stays in romanization (Han-Lo output).
+
+### 4. Word bigram
+
+- Data: `icorpus_hanji` in taigikeyboard/taigi-corpus — 64,110 lines,
+  365,790 Hanji words, each aligned with its Tâi-lô (numeric tones), CC BY 4.0,
+  news genre. Attribution ships with the page.
+- Model: akaza's unigram + bigram costs with an unknown-bigram fallback
+  (`references/akaza/libakaza/src/graph/lattice_graph.rs:165-188`); word
+  identity is the `(hanzi, tl)` pair.
+- Evaluated on Kautian (a different source and genre), so the number is an
+  out-of-domain one.
+
+### 5. Character n-gram rescoring
+
+- The n-best paths from phase 4 are rescored with a Hanji character 1–3-gram
+  or pair-PMI table; only candidates that match the input reading are scored
+  (setsuna `references/setsuna-ime/crates/engine/src/pipeline/rescore.rs:1-30`,
+  `crates/ime-core/src/char_ngram.rs:1-12`; Asteria
+  `references/Asteria-Japanese-IME/training/initial_ranker/README.md:1-5`).
+- Data: plain Hanji text from permissive / share-alike sources only.
+
+## Best practices alignment
+
+| Mainstream practice | Source | This plan |
+|---|---|---|
+| Reading-keyed prefix lattice, Viterbi | akaza `graph/segmenter.rs:61`, mozc `converter/immutable_converter.cc:667` | Phase 3 |
+| Unigram + bigram word costs with unknown-bigram fallback | akaza `graph/lattice_graph.rs:165` | Phase 4 |
+| Fixed penalty for a corrected / fuzzy key | mozc `converter/key_corrector.cc:510` | Phase 3 (toneless) |
+| Model only rescores candidates that match the reading | setsuna `pipeline/rescore.rs`, Zenzai `ZenzCandidateEvaluator.swift:369` | Phase 5 |
+| Dev / holdout discipline | BopoMola `eval/README.md` | Phases 1–2 |
+
+Deliberately not adopted:
+
+- POS connection matrix (mozc): needs POS-tagged Taigi text that does not
+  exist.
+- Generative LM conversion (Zenzai, jinen, Asteria): needs on the order of
+  10^8 reading–text pairs and a GGUF runtime in the browser.
+- LLM APIs (Sumibi, hatoko, rakukan's external model): the page stays
+  offline and static.
