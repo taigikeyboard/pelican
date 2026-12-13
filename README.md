@@ -1,45 +1,54 @@
 # Taigi Segmenter
 
-Segments Taiwanese Hokkien (Taigi) Han-Lo text into words and gives each word
-its Tâi-lô reading, entirely in the browser.
+Type Taiwanese Hokkien (Taigi) in romanization and get it split into words
+and written in Hanji, entirely in the browser. Input is Tâi-lô or
+Pe̍h-ōe-jī, with tone marks, tone digits or no tones, with or without spaces.
 
 **Page**: <https://taigikeyboard.tw/taigi-segmenter/>
 
 ```
-紅嬰仔哭甲一身軀汗。  →  紅嬰仔/âng-inn-á 哭/khàu 甲/kàu 一/tsi̍t 身軀/sin-khu 汗/kuānn 。
+Guá beh khì tsia̍h-pn̄g.   →  我欲去食飯.
+guabehkhitsiahpng         →  我欲去食飯
+goa2 si7 tai5-oan5-lang5  →  我是台員人
 ```
+
+This is an experiment: an approach that tests well here is a reference for
+the TaigiKeyboard engine. The plan is in [`docs/roadmap.md`](docs/roadmap.md).
 
 ## How it works
 
-The approach follows [Mecari](https://github.com/google/mecari)'s lattice
-analyzer and its client-side WebAssembly demo, reduced to what a dictionary
-alone supports:
+The approach follows akaza's kana-kanji lattice (statistical, dictionary
+driven) and runs client-side in WebAssembly like
+[Mecari](https://github.com/google/mecari)'s demo:
 
-1. Text is split into runs by character class. Romanized words (TL or POJ,
-   with tone marks, tone digits and hyphens) pass through as written.
-2. Each Hanji run becomes a lattice: one edge per `(hanzi, tl)` dictionary word
-   that matches at a position, plus a penalized single-character edge where
-   no word does.
-3. Viterbi picks the path with the lowest total cost. A word's cost is its
-   negative log frequency, so segmentation and the reading of a polyphone
-   (`重` tāng / tiōng / tîng) are chosen together.
+1. Each syllable is reduced to its toneless TL spelling and its tone, whatever
+   it was typed in (`chiah8`, `tsia̍h` and `tsiah` all give `tsiah`; POJ
+   spellings are rewritten to TL). Dictionary readings go through the same
+   step, so the index is keyed by toneless syllables.
+2. Each romanized run becomes a lattice over its characters: every way to
+   read a stretch as known syllables is tried, and every dictionary word whose
+   reading matches a chain of them is an edge. Spaces and hyphens only
+   separate syllables; continuous input is cut by the lattice.
+3. A word's cost is its negative log frequency, plus a penalty per syllable
+   whose typed tone disagrees with the word's. A syllable no word covers stays
+   romanized, at a higher cost. Viterbi picks the cheapest path.
 
-There is no trained model yet: no context features, so a polyphone always
-takes its most frequent reading for that word. Mecari's structured-perceptron
-scoring is the natural next step once annotated text is available.
+There is no context model yet (no bigram): a reading always takes its most
+frequent word. Phase 4 of the roadmap adds one.
 
-The page fetches the wasm module (≈60 KB) and the gzipped index (≈1.2 MB) from
-the same origin; there is no server-side code.
+The page fetches the wasm module (≈200 KB) and the gzipped index (≈1.3 MB)
+from the same origin; there is no server-side code.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `crates/segmenter` | The segmenter: index, character classes, lattice + Viterbi |
+| `crates/segmenter` | The converter: romanization parsing, reading index, lattice + Viterbi |
 | `crates/segmenter-wasm` | wasm-bindgen bindings for the page |
 | `crates/build-index` | `dictionary.csv` → `index.tsv` |
 | `crates/eval` | `make eval`: scores against Kautian example sentences |
 | `web/` | The page (HTML, CSS, TypeScript) |
+| `docs/roadmap.md` | Phases and the references behind them |
 
 ## Building
 
@@ -58,29 +67,30 @@ one commit of taigikeyboard `main` (`scripts/fetch-dictionary.sh`).
 `make build DICT_CSV=../taigikeyboard/dictionary/output/dictionary.csv` uses a
 local checkout instead.
 
-Try the segmenter from the command line:
+Try the converter from the command line:
 
 ```sh
-cargo run -p segmenter --example segment -- build/index.tsv 我欲去食飯
+cargo run -p segmenter --example convert -- build/index.tsv guabehkhitsiahpng
 ```
 
 ## Evaluation
 
-`make eval` scores the segmenter against the example sentences of the MOE
+`make eval` scores the converter against the example sentences of the MOE
 Taiwanese Hokkien dictionary (教育部臺灣台語常用詞辭典): 7,787 sentences in Hanji
 with Kautian's Tâi-lô, from [taigi_typing](https://github.com/luke871016/taigi_typing)'s
 `exampleSentences.js` at the commit taigikeyboard pins as
-`corpus/taigi-typing`, downloaded at run time. Kautian writes one word
-per space-separated item with its syllables hyphenated, so each sentence gives
-both the word boundaries and the reading of every syllable.
+`corpus/taigi-typing`, downloaded at run time.
+
+Each sentence's Tâi-lô is typed three ways — **written** (as Kautian writes
+it), **toneless** (tone marks removed) and **continuous** (tone marks, spaces
+and hyphens removed) — and the output is compared with Kautian's Hanji.
 
 | Metric | Meaning |
 |---|---|
-| aligned | Sentences where both sides have the same number of syllables; only these are scored |
-| syllable readings | Syllables read as Kautian reads them |
-| sentence readings | Sentences with every syllable right |
-| word boundaries | Precision / recall / F1 of word ends against Kautian's word items. Every word end counts, including the sentence's last and the ones punctuation forces, which both sides always share — so it reads higher than a word-span F1 |
-| sentence boundaries | Sentences with every word end right |
+| hanji characters | Han characters right, by edit distance against Kautian's Hanji (punctuation and romanized words left out on both sides). A variant character (台 / 臺, 囝 / 囡) counts as an error |
+| sentences exact | Sentences whose Han characters all match |
+| word boundaries | Precision / recall / F1 of the positions between words, in letters of the typed text, against Kautian's word items |
+| sentence boundaries | Sentences with every boundary right |
 
 The sentences are split by headword (every example of one headword lands in
 the same set; `crates/eval/src/corpus.rs`): **dev** (about 80%) and
@@ -89,16 +99,18 @@ milestone checks, and a change chosen by looking at holdout numbers makes
 holdout one more dev set. Per-sentence results go to
 `build/eval/<set>-rows.tsv`.
 
-Kautian's spelling follows the dictionary's own choices (for example `ē`,
-`bē`, `tsò`, `lóng`), so the score measures agreement with Kautian, not with
-every accent. The sentences are CC BY-ND 3.0 TW and are used here for
-evaluation only: nothing learned from them is in the deployed page.
+The score measures agreement with Kautian's Hanji choices, which the
+dictionary's frequencies do not always follow (`的` / `个`, `不` / `毋`). The
+sentences are CC BY-ND 3.0 TW and are used here for evaluation only: nothing
+learned from them is in the deployed page.
 
-Current dev score (v1, dictionary unigram):
+Current dev score (6,159 sentences; v1, dictionary unigram):
 
-| aligned | syllable readings | sentence readings | word-boundary F1 | sentence boundaries |
+| Input | hanji characters | sentences exact | word-boundary F1 | sentence boundaries |
 |---|---|---|---|---|
-| 96.9% | 88.1% | 19.8% | 92.4% | 23.9% |
+| written | 86.9% | 20.1% | 90.4% | 20.4% |
+| toneless | 75.4% | 7.0% | 88.0% | 15.2% |
+| continuous | 71.6% | 5.3% | 85.7% | 12.4% |
 
 ## Data and licences
 

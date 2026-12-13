@@ -1,18 +1,26 @@
-//! Browser bindings: load the TSV index once, then segment text to JSON.
+//! Browser bindings: load the TSV index once, then convert text to JSON.
 
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
-pub struct Segmenter {
+pub struct Converter {
     index: segmenter::Index,
 }
 
+/// What `convert` returns: the converted text beside the analysis.
+#[derive(serde::Serialize)]
+struct Output<'a> {
+    text: String,
+    #[serde(flatten)]
+    analysis: &'a segmenter::Analysis,
+}
+
 #[wasm_bindgen]
-impl Segmenter {
+impl Converter {
     /// Parses the index TSV that `build-index` wrote.
     #[wasm_bindgen(constructor)]
-    pub fn new(index_tsv: &str) -> Result<Segmenter, JsError> {
-        Ok(Segmenter {
+    pub fn new(index_tsv: &str) -> Result<Converter, JsError> {
+        Ok(Converter {
             index: segmenter::Index::from_tsv(index_tsv)?,
         })
     }
@@ -23,11 +31,12 @@ impl Segmenter {
         self.index.word_count()
     }
 
-    /// `segmenter::Analysis` as JSON: `{ tokens, edges, cost }`.
-    pub fn segment(&self, text: &str) -> Result<String, JsError> {
-        Ok(serde_json::to_string(&segmenter::segment(
-            &self.index,
-            text,
-        ))?)
+    /// `{ text, tokens, edges, cost }` as JSON (`segmenter::Analysis`).
+    pub fn convert(&self, text: &str) -> Result<String, JsError> {
+        let analysis = segmenter::convert(&self.index, text);
+        Ok(serde_json::to_string(&Output {
+            text: analysis.text(),
+            analysis: &analysis,
+        })?)
     }
 }

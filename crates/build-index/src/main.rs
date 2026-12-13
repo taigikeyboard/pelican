@@ -44,6 +44,7 @@ fn build(input: &str, output: &str) -> Result<(usize, usize), Box<dyn Error>> {
     };
     let (hanzi_at, tl_at, frequency_at) = (column("hanzi")?, column("tl")?, column("frequency")?);
     let (main_at, accent_at) = (column("kautian_main")?, column("kautian_accent_mask")?);
+    let variant_at = column("is_variant")?;
 
     let mut rows = Vec::new();
     let mut dropped = 0;
@@ -69,27 +70,34 @@ fn build(input: &str, output: &str) -> Result<(usize, usize), Box<dyn Error>> {
             hanzi: hanzi.to_owned(),
             tl: tl.to_owned(),
             frequency: number(frequency_at, "frequency")?,
+            variant: &record[variant_at] == "True",
             kautian_main: &record[main_at] == "True",
             accent_regions: number(accent_at, "kautian_accent_mask")?.count_ones(),
         });
     }
-    // Readings of one word often share a frequency: Kautian's regional accent
-    // variants inherit the base word's count (序細 sī-sè / sī-suè / sī-serè).
-    // The segmenter breaks frequency ties by file order, so order each word's
-    // readings: frequency, then Kautian's main reading, then the reading
-    // spoken in more accent regions.
+    // Words that read alike often share a frequency: a variant Hanji inherits
+    // its standard form's count (擱 / 閣 koh, 吃 / 食 tsia̍h), and Kautian's
+    // regional accent variants inherit the base reading's (序細 sī-sè /
+    // sī-suè / sī-serè). The converter breaks frequency ties by file order,
+    // so order the file: frequency, then the standard Hanji before a
+    // variant, then Kautian's main reading, then the reading spoken in more
+    // accent regions; Hanji and TL last, for a stable file.
     rows.sort_by(|a, b| {
         (
-            a.hanzi.as_str(),
             b.frequency,
+            a.variant,
             b.kautian_main,
             b.accent_regions,
+            a.hanzi.as_str(),
+            a.tl.as_str(),
         )
             .cmp(&(
-                b.hanzi.as_str(),
                 a.frequency,
+                b.variant,
                 a.kautian_main,
                 a.accent_regions,
+                b.hanzi.as_str(),
+                b.tl.as_str(),
             ))
     });
 
@@ -105,6 +113,7 @@ struct Row {
     hanzi: String,
     tl: String,
     frequency: u64,
+    variant: bool,
     kautian_main: bool,
     accent_regions: u32,
 }

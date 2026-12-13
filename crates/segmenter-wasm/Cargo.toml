@@ -4,12 +4,13 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "wasm-bindgen bindings of the segmenter for the browser page"
+description = "wasm-bindgen bindings of the converter for the browser page"
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
 segmenter = { workspace = true, features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
 wasm-bindgen = { workspace = true }

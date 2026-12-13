@@ -9,7 +9,7 @@
 # DICT_CSV=<taigikeyboard>/dictionary/output/dictionary.csv: a local checkout;
 # its licence defaults to the checkout's dictionary/LICENSE.
 #
-# `make eval` scores the segmenter on Kautian example sentences (README §
+# `make eval` scores the converter on Kautian example sentences (README §
 # Evaluation): EVAL_SET=dev (default) or holdout; EXAMPLES=<taigikeyboard>/
 # corpus/taigi-typing/exampleSentences.js uses a local checkout. It builds
 # the index only when build/index.tsv is missing: after changing DICT_CSV or

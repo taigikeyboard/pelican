@@ -1,27 +1,32 @@
-// Loads the wasm segmenter and the gzipped dictionary index, then segments
+// Loads the wasm converter and the gzipped dictionary index, then converts
 // the textarea on every edit.
 
-import init, { Segmenter } from "./pkg/segmenter_wasm.js";
+import init, { Converter } from "./pkg/segmenter_wasm.js";
 
-type TokenKind = "word" | "unknown" | "roman" | "number" | "other";
+type TokenKind = "word" | "roman" | "space" | "other";
+
+interface Candidate {
+  hanzi: string;
+  tl: string;
+}
 
 interface Token {
   surface: string;
   kind: TokenKind;
-  tl: string | null;
-  alternatives: string[];
+  candidates: Candidate[];
 }
 
 interface Edge {
   start: number;
   end: number;
   surface: string;
-  tl: string | null;
+  word: Candidate | null;
   cost: number;
   best: boolean;
 }
 
-interface Analysis {
+interface Output {
+  text: string;
   tokens: Token[];
   edges: Edge[];
   cost: number;
@@ -29,6 +34,7 @@ interface Analysis {
 
 const INDEX_URL = "index.tsv.gz";
 const INPUT_DELAY_MS = 120;
+const SHOWN_CANDIDATES = 12;
 
 function element<T extends HTMLElement>(id: string): T {
   const found = document.getElementById(id);
@@ -38,9 +44,9 @@ function element<T extends HTMLElement>(id: string): T {
 
 const input = element<HTMLTextAreaElement>("input");
 const status = element<HTMLParagraphElement>("status");
+const hanji = element<HTMLParagraphElement>("hanji");
 const words = element<HTMLDivElement>("words");
-const readings = element<HTMLParagraphElement>("readings");
-const tl = element<HTMLParagraphElement>("tl");
+const candidates = element<HTMLParagraphElement>("candidates");
 const latticeDetails = element<HTMLDetailsElement>("lattice-details");
 const lattice = element<HTMLDivElement>("lattice");
 
@@ -53,52 +59,42 @@ async function loadIndex(): Promise<string> {
   return new Response(text).text();
 }
 
-function showReadings(token: Token): void {
-  readings.textContent =
-    token.alternatives.length > 0
-      ? `${token.surface} ${token.tl}. Other readings: ${token.alternatives.join(", ")}`
-      : `${token.surface} ${token.tl ?? "?"}. No other readings.`;
+function showCandidates(token: Token): void {
+  const shown = token.candidates
+    .slice(0, SHOWN_CANDIDATES)
+    .map((c) => `${c.hanzi} ${c.tl}`)
+    .join(" · ");
+  const more = token.candidates.length - SHOWN_CANDIDATES;
+  candidates.textContent = `${token.surface}: ${shown}${more > 0 ? ` (+${more})` : ""}`;
 }
 
 function renderWords(tokens: Token[]): void {
-  readings.textContent = "";
+  candidates.textContent = "";
   words.replaceChildren(
     ...tokens.map((token) => {
-      if (token.kind === "other" || token.kind === "number") {
+      if (token.kind === "space" || token.kind === "other") {
         return document.createTextNode(token.surface);
       }
       if (token.kind === "roman") {
-        // Already romanized: no reading above it.
+        // No word reads so: kept as typed.
         const span = document.createElement("span");
         span.className = "token roman";
         span.textContent = token.surface;
         return span;
       }
+      const [chosen] = token.candidates;
       const ruby = document.createElement("ruby");
-      ruby.className = `token ${token.kind}`;
+      ruby.className = "token word";
       ruby.tabIndex = 0;
-      ruby.append(token.surface);
+      ruby.append(chosen?.hanzi ?? token.surface);
       const rt = document.createElement("rt");
-      rt.textContent = token.kind === "unknown" ? "?" : (token.tl ?? "");
+      rt.textContent = chosen?.tl ?? "";
       ruby.append(rt);
-      ruby.addEventListener("click", () => showReadings(token));
-      ruby.addEventListener("focus", () => showReadings(token));
+      ruby.addEventListener("click", () => showCandidates(token));
+      ruby.addEventListener("focus", () => showCandidates(token));
       return ruby;
     }),
   );
-}
-
-/** The sentence in TL: each word's reading, everything else as written. */
-function tlText(tokens: Token[]): string {
-  let text = "";
-  let previousWasWord = false;
-  for (const token of tokens) {
-    const isWord = token.kind !== "other";
-    if (isWord && previousWasWord) text += " ";
-    text += isWord ? (token.tl ?? token.surface) : token.surface;
-    previousWasWord = isWord;
-  }
-  return text;
 }
 
 function renderLattice(edges: Edge[]): void {
@@ -108,7 +104,7 @@ function renderLattice(edges: Edge[]): void {
   }
   const table = document.createElement("table");
   const head = table.createTHead().insertRow();
-  for (const label of ["Start", "Word", "Tâi-lô", "Cost"]) {
+  for (const label of ["Start", "Typed", "Word", "Tâi-lô", "Cost"]) {
     const th = document.createElement("th");
     th.textContent = label;
     head.append(th);
@@ -118,36 +114,43 @@ function renderLattice(edges: Edge[]): void {
   for (const edge of sorted) {
     const row = body.insertRow();
     if (edge.best) row.className = "best";
-    for (const value of [String(edge.start), edge.surface, edge.tl ?? "?", edge.cost.toFixed(2)]) {
+    const cells = [
+      String(edge.start),
+      edge.surface,
+      edge.word?.hanzi ?? "—",
+      edge.word?.tl ?? "—",
+      edge.cost.toFixed(2),
+    ];
+    for (const value of cells) {
       row.insertCell().textContent = value;
     }
   }
   lattice.replaceChildren(table);
 }
 
-function render(segmenter: Segmenter): void {
-  const analysis = JSON.parse(segmenter.segment(input.value)) as Analysis;
-  renderWords(analysis.tokens);
-  tl.textContent = tlText(analysis.tokens);
-  if (latticeDetails.open) renderLattice(analysis.edges);
+function render(converter: Converter): void {
+  const output = JSON.parse(converter.convert(input.value)) as Output;
+  hanji.textContent = output.text;
+  renderWords(output.tokens);
+  if (latticeDetails.open) renderLattice(output.edges);
   latticeDetails.ontoggle = () => {
-    if (latticeDetails.open) renderLattice(analysis.edges);
+    if (latticeDetails.open) renderLattice(output.edges);
   };
 }
 
 async function main(): Promise<void> {
   const [, indexText] = await Promise.all([init(), loadIndex()]);
-  const segmenter = new Segmenter(indexText);
-  status.textContent = `${segmenter.wordCount().toLocaleString()} words loaded.`;
-  render(segmenter);
+  const converter = new Converter(indexText);
+  status.textContent = `${converter.wordCount().toLocaleString()} words loaded.`;
+  render(converter);
   let timer: number | undefined;
   input.addEventListener("input", () => {
     clearTimeout(timer);
-    timer = window.setTimeout(() => render(segmenter), INPUT_DELAY_MS);
+    timer = window.setTimeout(() => render(converter), INPUT_DELAY_MS);
   });
 }
 
 main().catch((error: unknown) => {
-  status.textContent = `Could not load the segmenter: ${String(error)}`;
+  status.textContent = `Could not load the converter: ${String(error)}`;
   status.classList.add("error");
 });

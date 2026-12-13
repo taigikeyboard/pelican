@@ -1,22 +1,42 @@
-//! Dictionary-lattice segmenter for Taiwanese Hokkien Han-Lo text.
+//! Romanized Taiwanese Hokkien → words → Hanji.
 //!
-//! Input text is split into runs by character class (`script`). Each Hanji
-//! run becomes a lattice: one edge per `(hanzi, tl)` dictionary word that
-//! matches at a position, plus a penalized single-character edge where no
-//! word does. Viterbi picks the path with the lowest total cost, where a
-//! word's cost is its negative log frequency — the unigram model of a
-//! lexicon-driven analyzer, without the trained feature weights of a
-//! structured perceptron. Romanized runs pass through as one token each.
+//! Input is TL or POJ, with tone marks, tone digits or no tones, with spaces
+//! and hyphens or none (`guabehkhitsiahpng`). Each romanized run becomes a
+//! lattice over its characters, after akaza's kana lattice
+//! (`libakaza/src/graph/segmenter.rs`, `graph/graph_resolver.rs`):
+//!
+//! - every way to read a stretch as syllables of the dictionary's inventory
+//!   is tried, and every dictionary word whose toneless reading matches a
+//!   chain of those syllables becomes an edge;
+//! - a word's cost is its negative log frequency, plus a fixed penalty per
+//!   syllable whose typed tone disagrees with the word's (mozc's
+//!   key-correction penalty, `converter/key_corrector.cc`);
+//! - a syllable or letter no word covers stays romanized, at a cost above
+//!   any word;
+//! - Viterbi picks the cheapest path.
+//!
+//! Everything else in the text (punctuation, Hanji, digits) passes through.
 
 mod index;
+mod romanization;
 mod script;
 
-pub use index::{Index, ParseError, Reading};
+use unicode_normalization::UnicodeNormalization;
+
+pub use index::{Entry, Index, ParseError};
+pub use romanization::{Syllable, is_tone_mark, parse_reading, parse_syllable};
 pub use script::{is_attached_mark, is_digit, is_han, is_hyphen, is_roman_letter};
 
-/// Cost added on top of an unseen word's cost (`ln(total + 1)`) for a Hanji
-/// that no dictionary word covers. Large enough that any covered path wins.
-const UNKNOWN_PENALTY: f64 = 4.0;
+/// Per syllable whose typed tone differs from the word's.
+const TONE_MISMATCH_COST: f64 = 6.0;
+/// A syllable no dictionary word covers, left romanized. Above the dearest
+/// one-syllable word with a wrong tone (`ln(total + 1)` ≈ 16.4 for the
+/// production index, plus `TONE_MISMATCH_COST`), so a covered path wins.
+const ROMAN_SYLLABLE_COST: f64 = 25.0;
+/// A letter that starts no syllable, left as it is.
+const ROMAN_CHAR_COST: f64 = 35.0;
+/// Characters in the longest syllable spelling (`tshiunnh` plus marks).
+const MAX_SYLLABLE_CHARS: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
@@ -25,117 +45,149 @@ const UNKNOWN_PENALTY: f64 = 4.0;
     serde(rename_all = "lowercase")
 )]
 pub enum TokenKind {
-    /// A dictionary word on the best path.
+    /// A dictionary word on the best path, written in Hanji.
     Word,
-    /// A Hanji no dictionary word covers.
-    Unknown,
-    /// A romanized word, kept as written.
+    /// Romanization no word covers, kept as typed.
     Roman,
-    /// A run of digits.
-    Number,
-    /// Whitespace, punctuation, symbols.
+    /// Whitespace or a hyphen between words.
+    Space,
+    /// Anything else (punctuation, Hanji, digits), passed through.
     Other,
+}
+
+/// A word that reads as the typed syllables.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct Candidate {
+    pub hanzi: String,
+    pub tl: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Token {
+    /// The typed text the token covers.
     pub surface: String,
     pub kind: TokenKind,
-    /// The chosen TL reading (`Word`), the text as written (`Roman`), or
-    /// none.
-    pub tl: Option<String>,
-    /// The surface's other readings, highest frequency first.
-    pub alternatives: Vec<String>,
+    /// Every word reading as `surface`, cheapest first; the first is the
+    /// one on the best path. Empty unless `kind` is `Word`.
+    pub candidates: Vec<Candidate>,
 }
 
-/// One lattice edge of a Hanji run. Offsets count chars of the whole input.
+/// One lattice edge: a span of the input read as one word (or kept
+/// romanized). Offsets count characters of the whole input.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Edge {
     pub start: usize,
     pub end: usize,
     pub surface: String,
-    /// None for the unknown-character edge.
-    pub tl: Option<String>,
+    /// The cheapest word for the span; `None` for a romanized edge.
+    pub word: Option<Candidate>,
     pub cost: f64,
+    /// Whether the edge is on the best path.
     pub best: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Analysis {
     pub tokens: Vec<Token>,
     pub edges: Vec<Edge>,
-    /// Sum of the best path's edge costs over every Hanji run.
+    /// Total cost of the best path.
     pub cost: f64,
 }
 
-/// Segments `text` and assigns each Hanji word its TL reading.
-pub fn segment(index: &Index, text: &str) -> Analysis {
+impl Token {
+    fn new(surface: String, kind: TokenKind) -> Self {
+        Token {
+            surface,
+            kind,
+            candidates: Vec::new(),
+        }
+    }
+
+    /// The token as Han-Lo text: a word's Hanji, anything else as typed.
+    pub fn text(&self) -> &str {
+        self.candidates.first().map_or(&self.surface, |c| &c.hanzi)
+    }
+}
+
+impl Analysis {
+    /// The converted text. A space or hyphen survives only between two
+    /// romanized tokens (`Tâi-oân` stays `Tâi-oân` when no word covers it);
+    /// between Hanji it is dropped.
+    pub fn text(&self) -> String {
+        let roman = |i: Option<&Token>| i.is_some_and(|t| t.kind == TokenKind::Roman);
+        let mut text = String::new();
+        for (i, token) in self.tokens.iter().enumerate() {
+            if token.kind == TokenKind::Space
+                && !(i > 0 && roman(self.tokens.get(i - 1)) && roman(self.tokens.get(i + 1)))
+            {
+                continue;
+            }
+            text.push_str(token.text());
+        }
+        text
+    }
+}
+
+fn is_separator(c: char) -> bool {
+    c.is_whitespace() || is_hyphen(c)
+}
+
+/// Whether `c` can begin a syllable: a letter that is not a combining mark.
+fn starts_syllable(c: char) -> bool {
+    is_roman_letter(c) && !is_attached_mark(c)
+}
+
+/// Converts `text`. Never fails: whatever no word covers comes back as typed.
+pub fn convert(index: &Index, text: &str) -> Analysis {
     let chars: Vec<char> = text.chars().collect();
-    let mut analysis = Analysis {
-        tokens: Vec::new(),
-        edges: Vec::new(),
-        cost: 0.0,
-    };
+    let mut analysis = Analysis::default();
     let mut start = 0;
     while start < chars.len() {
         let c = chars[start];
-        if is_han(c) {
-            // Variation selectors stay inside the run, attached to their Hanji.
-            let end = run_end(&chars, start, |c| is_han(c) || is_attached_mark(c));
-            segment_han_run(index, &chars, start, end, &mut analysis);
-            start = end;
-            continue;
-        }
-        let (end, kind) = if is_roman_letter(c) && !is_attached_mark(c) {
-            (roman_run_end(&chars, start), TokenKind::Roman)
-        } else if is_digit(c) {
-            (run_end(&chars, start, is_digit), TokenKind::Number)
-        } else if c.is_whitespace() {
-            (
-                run_end(&chars, start, char::is_whitespace),
-                TokenKind::Other,
-            )
+        let end = if starts_syllable(c) {
+            let end = roman_run_end(&chars, start);
+            convert_run(index, &chars, start, end, &mut analysis);
+            end
         } else {
-            // A symbol keeps the marks that follow it (❤︎); a stray mark is
-            // a symbol of its own.
-            (
-                run_end(&chars, start + 1, is_attached_mark),
-                TokenKind::Other,
-            )
+            let (end, kind) = if is_separator(c) {
+                (run_end(&chars, start, is_separator), TokenKind::Space)
+            } else if is_digit(c) {
+                (run_end(&chars, start, is_digit), TokenKind::Other)
+            } else {
+                (
+                    run_end(&chars, start + 1, is_attached_mark),
+                    TokenKind::Other,
+                )
+            };
+            let surface = chars[start..end].iter().collect();
+            analysis.tokens.push(Token::new(surface, kind));
+            end
         };
-        let surface: String = chars[start..end].iter().collect();
-        analysis.tokens.push(Token {
-            tl: (kind == TokenKind::Roman).then(|| surface.clone()),
-            surface,
-            kind,
-            alternatives: Vec::new(),
-        });
         start = end;
     }
     analysis
 }
 
 fn run_end(chars: &[char], start: usize, class: impl Fn(char) -> bool) -> usize {
-    chars[start..]
-        .iter()
-        .position(|&c| !class(c))
-        .map_or(chars.len(), |n| start + n)
+    start + chars[start..].iter().take_while(|&&c| class(c)).count()
 }
 
-/// A romanized word: letters, tone digits after a letter (`tsiah8`), and
-/// hyphens that join two syllables (`tsit-má`, `khì--ah`, `Tâi‑oân`).
+/// End of a romanized run: letters, marks and tone digits, and separators
+/// that are followed by another letter (a trailing space or a space before
+/// punctuation is not part of the run).
 fn roman_run_end(chars: &[char], start: usize) -> usize {
-    let mut end = start + 1;
+    let mut end = start;
     while end < chars.len() {
         let c = chars[end];
         if is_roman_letter(c) || c.is_ascii_digit() {
             end += 1;
-        } else if is_hyphen(c) {
-            let after = run_end(chars, end, is_hyphen);
-            if after < chars.len() && is_roman_letter(chars[after]) {
+        } else if is_separator(c) {
+            let after = run_end(chars, end, is_separator);
+            if after < chars.len() && starts_syllable(chars[after]) {
                 end = after;
             } else {
                 break;
@@ -147,290 +199,412 @@ fn roman_run_end(chars: &[char], start: usize) -> usize {
     end
 }
 
-/// Builds the lattice of `chars[start..end]` (Hanji, each optionally followed
-/// by variation selectors), runs Viterbi and appends the best path's tokens
-/// and every edge to `analysis`.
-fn segment_han_run(
+/// A span of the run that parses as one syllable.
+struct SyllableSpan {
+    end: usize,
+    syllable: Syllable,
+    known: bool,
+}
+
+/// A lattice edge with every word for its span, cheapest first.
+type ScoredEdge = (Edge, Vec<Candidate>);
+
+/// Converts one romanized run `chars[run_start..run_end]`, appending its
+/// tokens and edges.
+fn convert_run(
     index: &Index,
     chars: &[char],
-    start: usize,
-    end: usize,
+    run_start: usize,
+    run_end: usize,
     analysis: &mut Analysis,
 ) {
-    let unseen_cost = ((index.total_frequency() + 1) as f64).ln();
-    let first_edge = analysis.edges.len();
+    let run = &chars[run_start..run_end];
+    let mut edges = lattice(index, run, run_start);
+    let (cost, path) = best_path(run, run_start, &edges);
+    analysis.cost += cost;
 
-    // The lattice runs over Hanji ("units"); a unit's surface also carries
-    // its variation selectors, which dictionary lookup ignores.
-    let mut unit_starts: Vec<usize> = (start..end).filter(|&i| is_han(chars[i])).collect();
-    let units = unit_starts.len();
-    unit_starts.push(end);
-    // Lookup key of each edge, for the alternatives of best-path edges.
-    let mut keys: Vec<String> = Vec::new();
-
-    for from in 0..units {
-        let longest = index.max_chars().min(units - from);
-        let mut covered = false;
-        let mut key = String::new();
-        for to in from + 1..=from + longest {
-            key.push(chars[unit_starts[to - 1]]);
-            let readings = index.readings(&key);
-            if readings.is_empty() {
-                continue;
+    let mut p = run_start;
+    for step in path {
+        match step {
+            None => {
+                let separator = chars[p];
+                match analysis.tokens.last_mut() {
+                    Some(t) if t.kind == TokenKind::Space => t.surface.push(separator),
+                    _ => analysis
+                        .tokens
+                        .push(Token::new(separator.to_string(), TokenKind::Space)),
+                }
+                p += 1;
             }
-            covered |= to == from + 1;
-            let surface: String = chars[unit_starts[from]..unit_starts[to]].iter().collect();
-            for reading in readings {
-                analysis.edges.push(Edge {
-                    start: unit_starts[from],
-                    end: unit_starts[to],
-                    surface: surface.clone(),
-                    tl: Some(reading.tl.clone()),
-                    cost: unseen_cost - ((reading.frequency + 1) as f64).ln(),
-                    best: false,
-                });
-                keys.push(key.clone());
+            Some(i) => {
+                let (e, candidates) = &mut edges[i];
+                e.best = true;
+                p = e.end;
+                match (e.word.is_some(), analysis.tokens.last_mut()) {
+                    (false, Some(t)) if t.kind == TokenKind::Roman => {
+                        t.surface.push_str(&e.surface);
+                    }
+                    (false, _) => analysis
+                        .tokens
+                        .push(Token::new(e.surface.clone(), TokenKind::Roman)),
+                    (true, _) => analysis.tokens.push(Token {
+                        surface: e.surface.clone(),
+                        kind: TokenKind::Word,
+                        candidates: std::mem::take(candidates),
+                    }),
+                }
             }
         }
-        if !covered {
-            analysis.edges.push(Edge {
-                start: unit_starts[from],
-                end: unit_starts[from + 1],
-                surface: chars[unit_starts[from]..unit_starts[from + 1]]
+    }
+    analysis.edges.extend(edges.into_iter().map(|(e, _)| e));
+}
+
+/// Every edge of the run's lattice: dictionary words over chains of known
+/// syllables, and romanized edges that keep every position reachable.
+fn lattice(index: &Index, run: &[char], run_start: usize) -> Vec<ScoredEdge> {
+    // In a run that writes tones anywhere, an unmarked syllable is tone 1 or
+    // 4, as in a dictionary reading; in a toneless run it matches any tone.
+    // Tone marks are looked for after NFD: `á` is usually one precomposed
+    // character.
+    let toned = run
+        .iter()
+        .any(|&c| c.is_ascii_digit() || std::iter::once(c).nfd().any(is_tone_mark));
+    let syllables = syllable_spans(index, run, toned);
+    let word_base_cost = ((index.total_frequency() + 1) as f64).ln();
+    let mut edges: Vec<ScoredEdge> = Vec::new();
+
+    for (start, spans) in syllables.iter().enumerate() {
+        // Words: chains of known syllables whose joined key is in the index.
+        let mut frontier: Vec<(usize, String, Vec<Option<u8>>)> = spans
+            .iter()
+            .filter(|s| s.known)
+            .map(|s| (s.end, s.syllable.base.clone(), vec![s.syllable.tone]))
+            .collect();
+        while let Some((end, key, tones)) = frontier.pop() {
+            let entries = index.entries(&key);
+            if !entries.is_empty() {
+                let mut scored: Vec<(f64, &Entry)> = entries
                     .iter()
-                    .collect(),
-                tl: None,
-                cost: unseen_cost + UNKNOWN_PENALTY,
-                best: false,
-            });
-            keys.push(String::new());
-        }
-    }
-
-    // best[u]: lowest cost of a path over the first `u` units, and the edge
-    // that ends it. Every unit has a one-unit edge, so every position is
-    // reachable. A later edge replaces an earlier one only when strictly
-    // cheaper, so on equal cost the edge that starts earliest wins — the
-    // longer final word — and among edges with the same span the
-    // higher-frequency reading, which is pushed first.
-    let unit_of = |offset: usize| unit_starts.partition_point(|&s| s < offset);
-    let mut best: Vec<(f64, Option<usize>)> = vec![(f64::INFINITY, None); units + 1];
-    best[0].0 = 0.0;
-    let mut edges_by_start: Vec<Vec<usize>> = vec![Vec::new(); units];
-    for (i, edge) in analysis.edges.iter().enumerate().skip(first_edge) {
-        edges_by_start[unit_of(edge.start)].push(i);
-    }
-    for from in 0..units {
-        let base = best[from].0;
-        for &i in &edges_by_start[from] {
-            let to = unit_of(analysis.edges[i].end);
-            let cost = base + analysis.edges[i].cost;
-            if cost < best[to].0 {
-                best[to] = (cost, Some(i));
+                    .map(|e| {
+                        let mismatches = tones
+                            .iter()
+                            .zip(&e.tones)
+                            .filter(|(typed, tone)| typed.is_some_and(|t| t != **tone))
+                            .count();
+                        let cost = word_base_cost - ((e.frequency + 1) as f64).ln()
+                            + mismatches as f64 * TONE_MISMATCH_COST;
+                        (cost, e)
+                    })
+                    .collect();
+                // Stable: equal costs keep the index's frequency order.
+                scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let candidates: Vec<Candidate> = scored
+                    .iter()
+                    .map(|(_, e)| Candidate {
+                        hanzi: e.hanzi.clone(),
+                        tl: e.tl.clone(),
+                    })
+                    .collect();
+                let word = Some(candidates[0].clone());
+                edges.push((
+                    edge(run, run_start, start, end, word, scored[0].0),
+                    candidates,
+                ));
+            }
+            if index.is_prefix(&key) && tones.len() < index.max_syllables() {
+                let next = run_end(run, end, is_separator);
+                for span in syllables
+                    .get(next)
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| s.known)
+                {
+                    let mut tones = tones.clone();
+                    tones.push(span.syllable.tone);
+                    frontier.push((span.end, format!("{key}-{}", span.syllable.base), tones));
+                }
             }
         }
+        // Romanized edges: a known syllable no word covers, else a single
+        // letter. Any letter string parses as a syllable, so an unknown one
+        // would swallow covered words.
+        for span in spans.iter().filter(|s| s.known) {
+            edges.push((
+                edge(run, run_start, start, span.end, None, ROMAN_SYLLABLE_COST),
+                Vec::new(),
+            ));
+        }
+        if starts_syllable(run[start]) || run[start].is_ascii_digit() {
+            let end = run_end(run, start + 1, is_attached_mark);
+            edges.push((
+                edge(run, run_start, start, end, None, ROMAN_CHAR_COST),
+                Vec::new(),
+            ));
+        }
     }
-    analysis.cost += best[units].0;
+    edges
+}
+
+enum Step {
+    Edge(usize),
+    Skip,
+}
+
+/// Viterbi over the run's character positions; a separator is skipped for
+/// free. Returns the path's cost and its steps: an edge index, or `None` for
+/// a skipped separator.
+fn best_path(run: &[char], run_start: usize, edges: &[ScoredEdge]) -> (f64, Vec<Option<usize>>) {
+    let n = run.len();
+    let mut by_start: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, (e, _)) in edges.iter().enumerate() {
+        by_start[e.start - run_start].push(i);
+    }
+    let mut best: Vec<Option<(f64, Step)>> = (0..=n).map(|_| None).collect();
+    best[0] = Some((0.0, Step::Skip));
+    for p in 0..n {
+        let Some((cost, _)) = best[p] else { continue };
+        let mut relax = |to: usize, total: f64, step: Step| {
+            if best[to].as_ref().is_none_or(|(c, _)| total < *c) {
+                best[to] = Some((total, step));
+            }
+        };
+        if is_separator(run[p]) {
+            relax(p + 1, cost, Step::Skip);
+        }
+        for &i in &by_start[p] {
+            let e = &edges[i].0;
+            relax(e.end - run_start, cost + e.cost, Step::Edge(i));
+        }
+    }
 
     let mut path = Vec::new();
-    let mut at = units;
-    while at > 0 {
-        let i = best[at].1.expect("every unit has a one-unit edge");
-        path.push(i);
-        at = unit_of(analysis.edges[i].start);
+    let mut p = n;
+    while p > 0 {
+        let (_, step) = best[p].as_ref().expect("every position is reachable");
+        match step {
+            Step::Edge(i) => {
+                path.push(Some(*i));
+                p = edges[*i].0.start - run_start;
+            }
+            Step::Skip => {
+                path.push(None);
+                p -= 1;
+            }
+        }
     }
-    for &i in path.iter().rev() {
-        let key = &keys[i - first_edge];
-        let edge = &mut analysis.edges[i];
-        edge.best = true;
-        let alternatives = match &edge.tl {
-            Some(tl) => index
-                .readings(key)
-                .iter()
-                .filter(|r| &r.tl != tl)
-                .map(|r| r.tl.clone())
-                .collect(),
-            None => Vec::new(),
-        };
-        analysis.tokens.push(Token {
-            surface: edge.surface.clone(),
-            kind: if edge.tl.is_some() {
-                TokenKind::Word
-            } else {
-                TokenKind::Unknown
-            },
-            tl: edge.tl.clone(),
-            alternatives,
-        });
+    path.reverse();
+    (best[n].as_ref().map_or(0.0, |(c, _)| *c), path)
+}
+
+fn edge(
+    run: &[char],
+    run_start: usize,
+    start: usize,
+    end: usize,
+    word: Option<Candidate>,
+    cost: f64,
+) -> Edge {
+    Edge {
+        start: run_start + start,
+        end: run_start + end,
+        surface: run[start..end].iter().collect(),
+        word,
+        cost,
+        best: false,
     }
+}
+
+/// For every position of the run, the spans starting there that parse as a
+/// syllable. A span never ends right before a combining mark or a digit —
+/// both belong to the syllable before them — and never crosses a separator.
+fn syllable_spans(index: &Index, run: &[char], toned: bool) -> Vec<Vec<SyllableSpan>> {
+    let n = run.len();
+    (0..n)
+        .map(|start| {
+            if !starts_syllable(run[start]) {
+                return Vec::new();
+            }
+            let mut spans = Vec::new();
+            let mut text = String::new();
+            for end in start + 1..=n.min(start + MAX_SYLLABLE_CHARS) {
+                let c = run[end - 1];
+                if is_separator(c) {
+                    break;
+                }
+                text.push(c);
+                if run
+                    .get(end)
+                    .is_some_and(|&next| is_attached_mark(next) || next.is_ascii_digit())
+                {
+                    continue;
+                }
+                if let Some(syllable) = parse_syllable(&text, toned) {
+                    let known = index.has_syllable(&syllable.base);
+                    spans.push(SyllableSpan {
+                        end,
+                        syllable,
+                        known,
+                    });
+                }
+            }
+            spans
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Frequencies copied from taigikeyboard dictionary/output/dictionary.csv
-    // (2026-12-12). The `的` row stands in for the rest of the dictionary:
-    // it lifts the total to the production total, 13_096_653, which sets
-    // the per-word cost ln(total + 1).
-    const FIXTURE: &str = "\
-的\tê\t12914311
-去\tkhì\t38728
-我\tguá\t36961
-台\ttâi\t31281
-學\tha̍k\t18199
-食\ttsia̍h\t15378
-欲\tbueh\t14669
-灣\tuan\t9981
-飯\tpn̄g\t3685
-校\thāu\t3610
-台灣\ttâi-uân\t1379
-學校\tha̍k-hāu\t302
-食飯\ttsia̍h-pn̄g\t144
-重\ttāng\t3234
-重\ttiōng\t3114
-重\ttîng\t1677
-";
-
+    // Frequencies follow the production dictionary's ratio: one filler word
+    // lifts the total so a word's cost sits where it would in production.
     fn index() -> Index {
-        Index::from_tsv(FIXTURE).unwrap()
+        Index::from_tsv(
+            "我\tguá\t300000\n\
+             欲\tbeh\t200000\n\
+             去\tkhì\t150000\n\
+             食\ttsia̍h\t90000\n\
+             飯\tpn̄g\t50000\n\
+             食飯\ttsia̍h-pn̄g\t40000\n\
+             氣\tkhì\t20000\n\
+             欺\tkhi\t10000\n\
+             起\tkhí\t80000\n\
+             臺灣\tTâi-uân\t60000\n\
+             電\ttiān\t30000\n\
+             的\tê\t12000000\n",
+        )
+        .unwrap()
     }
 
-    fn words(analysis: &Analysis) -> Vec<(&str, Option<&str>)> {
+    fn hanzi(text: &str) -> String {
+        convert(&index(), text).text()
+    }
+
+    fn surfaces(analysis: &Analysis) -> Vec<(&str, TokenKind)> {
         analysis
             .tokens
             .iter()
-            .map(|t| (t.surface.as_str(), t.tl.as_deref()))
+            .map(|t| (t.surface.as_str(), t.kind))
             .collect()
     }
 
     #[test]
-    fn dictionary_words_beat_their_characters() {
-        // trace: T = 13_096_653. 食飯 = ln(T+1) - ln(145) = 11.41;
-        // 食 + 飯 = 2 ln(T+1) - ln(15379) - ln(3686) = 6.75 + 8.18 = 14.93.
-        // 學校 = 10.67; 學 + 校 = 6.58 + 8.20 = 14.78.
-        let analysis = segment(&index(), "我欲去學校食飯");
+    fn toned_spaced_tl() {
+        assert_eq!(hanzi("Guá beh khì tsia̍h-pn̄g."), "我欲去食飯.");
+    }
+
+    #[test]
+    fn toneless_and_spaceless_input_reads_the_same() {
+        assert_eq!(hanzi("gua beh khi tsiah png"), "我欲去食飯");
+        assert_eq!(hanzi("guabehkhitsiahpng"), "我欲去食飯");
+    }
+
+    #[test]
+    fn tone_digits_and_poj_spellings() {
+        assert_eq!(hanzi("goa2 beh4 khi3 chiah8-png7"), "我欲去食飯");
+        assert_eq!(hanzi("Tâi-oân"), "臺灣");
+    }
+
+    #[test]
+    fn a_typed_tone_picks_the_matching_word() {
+        // trace: key "khi" → 去 khì (150000, tone 3), 起 khí (80000, tone 2),
+        // 氣 khì (20000). Toneless: 去 by frequency. "khí" typed tone 2:
+        // 去 and 氣 each pay TONE_MISMATCH_COST, 起 does not → 起.
+        assert_eq!(hanzi("khi"), "去");
+        assert_eq!(hanzi("khí"), "起");
+        assert_eq!(hanzi("khi2"), "起");
+    }
+
+    #[test]
+    fn in_a_toned_run_an_unmarked_syllable_is_tone_1_or_4() {
+        // trace: "guá" writes a tone, so the unmarked "khi" is tone 1. 去 khì
+        // (150000) pays one TONE_MISMATCH_COST: ln(T/150001) + 6 ≈ 10.4;
+        // 欺 khi (10000, tone 1) pays none: ln(T/10001) ≈ 7.2 → 欺. Without
+        // the tone in "guá" (toneless run) 去 wins on frequency.
+        // Precomposed (NFC) and decomposed (NFD) marks behave alike.
+        let nfc = "gu\u{e1} khi";
+        let nfd = "gua\u{301} khi";
+        assert_eq!(convert(&index(), nfc).text(), "我欺");
+        assert_eq!(convert(&index(), nfd).text(), "我欺");
+        assert_eq!(convert(&index(), "gua khi").text(), "我去");
+    }
+
+    #[test]
+    fn the_word_is_preferred_to_its_characters() {
+        // trace: total = 13,040,000; 食飯 cost ln(13040001/40001) ≈ 5.79;
+        // 食 + 飯 ≈ ln(13040001/90001) + ln(13040001/50001) ≈ 4.98 + 5.56.
+        let analysis = convert(&index(), "tsiahpng");
+        assert_eq!(surfaces(&analysis), [("tsiahpng", TokenKind::Word)]);
+        let candidates = &analysis.tokens[0].candidates;
+        assert_eq!(candidates[0].hanzi, "食飯");
+        assert_eq!(candidates[0].tl, "tsia̍h-pn̄g");
+    }
+
+    #[test]
+    fn uncovered_romanization_stays_as_typed() {
+        let analysis = convert(&index(), "guá xyz khì");
         assert_eq!(
-            words(&analysis),
+            surfaces(&analysis),
             [
-                ("我", Some("guá")),
-                ("欲", Some("bueh")),
-                ("去", Some("khì")),
-                ("學校", Some("ha̍k-hāu")),
-                ("食飯", Some("tsia̍h-pn̄g")),
+                ("guá", TokenKind::Word),
+                (" ", TokenKind::Space),
+                ("xyz", TokenKind::Roman),
+                (" ", TokenKind::Space),
+                ("khì", TokenKind::Word),
             ]
         );
+        assert_eq!(analysis.text(), "我xyz去");
     }
 
     #[test]
-    fn polyphone_takes_most_frequent_reading_and_lists_the_rest() {
-        let analysis = segment(&index(), "重");
-        let token = &analysis.tokens[0];
-        assert_eq!(token.tl.as_deref(), Some("tāng"));
-        assert_eq!(token.alternatives, ["tiōng", "tîng"]);
+    fn an_unknown_letter_string_does_not_swallow_words() {
+        // trace: "guabeh" parses as one (unknown) syllable spelling; it must
+        // not become one romanized edge cheaper than 我 + 欲.
+        assert_eq!(hanzi("guabeh"), "我欲");
     }
 
     #[test]
-    fn roman_words_pass_through_with_hyphens_and_tone_digits() {
-        let analysis = segment(&index(), "我tsit-má欲去 khì--ah，tsiah8");
+    fn spaces_between_romanized_tokens_survive() {
+        assert_eq!(hanzi("xyz qqq"), "xyz qqq");
+    }
+
+    #[test]
+    fn punctuation_hanji_and_digits_pass_through() {
+        let analysis = convert(&index(), "guá，2026 nî 我");
         assert_eq!(
-            words(&analysis),
+            surfaces(&analysis),
             [
-                ("我", Some("guá")),
-                ("tsit-má", Some("tsit-má")),
-                ("欲", Some("bueh")),
-                ("去", Some("khì")),
-                (" ", None),
-                ("khì--ah", Some("khì--ah")),
-                ("，", None),
-                ("tsiah8", Some("tsiah8")),
+                ("guá", TokenKind::Word),
+                ("，", TokenKind::Other),
+                ("2026", TokenKind::Other),
+                (" ", TokenKind::Space),
+                ("nî", TokenKind::Roman),
+                (" ", TokenKind::Space),
+                ("我", TokenKind::Other),
             ]
         );
-        assert_eq!(analysis.tokens[1].kind, TokenKind::Roman);
-    }
-
-    #[test]
-    fn trailing_hyphen_is_not_part_of_the_roman_word() {
-        let analysis = segment(&index(), "tsit- 我");
-        assert_eq!(analysis.tokens[0].surface, "tsit");
-        assert_eq!(analysis.tokens[1].surface, "-");
-    }
-
-    #[test]
-    fn uncovered_hanji_is_an_unknown_token() {
-        let analysis = segment(&index(), "我𪜶");
-        assert_eq!(analysis.tokens[1].kind, TokenKind::Unknown);
-        assert_eq!(analysis.tokens[1].tl, None);
     }
 
     #[test]
     fn edges_mark_the_best_path_with_whole_text_offsets() {
-        let analysis = segment(&index(), "a台灣");
+        let analysis = convert(&index(), "，tsiahpng");
         let best: Vec<_> = analysis
             .edges
             .iter()
             .filter(|e| e.best)
-            .map(|e| (e.start, e.end, e.surface.as_str()))
+            .map(|e| (e.start, e.end, e.word.as_ref().map(|w| w.hanzi.as_str())))
             .collect();
-        assert_eq!(best, [(1, 3, "台灣")]);
-        // 台, 台灣, 灣 — every dictionary match is in the lattice.
-        assert_eq!(analysis.edges.len(), 3);
-    }
-
-    #[test]
-    fn variation_selector_stays_on_its_hanji_and_words_match_across_it() {
-        let analysis = segment(&index(), "台\u{FE00}灣\u{E0100}");
-        assert_eq!(analysis.tokens.len(), 1);
-        let token = &analysis.tokens[0];
-        assert_eq!(token.surface, "台\u{FE00}灣\u{E0100}");
-        assert_eq!(token.tl.as_deref(), Some("tâi-uân"));
-        let edge = analysis.edges.iter().find(|e| e.best).unwrap();
-        assert_eq!((edge.start, edge.end), (0, 4));
-    }
-
-    #[test]
-    fn variation_selector_keeps_the_alternatives_lookup() {
-        let analysis = segment(&index(), "重\u{FE00}");
-        assert_eq!(analysis.tokens[0].alternatives, ["tiōng", "tîng"]);
-    }
-
-    #[test]
-    fn non_breaking_hyphens_join_roman_syllables() {
-        let analysis = segment(&index(), "Tâi\u{2011}oân\u{2010}lâng");
-        assert_eq!(analysis.tokens.len(), 1);
-        assert_eq!(analysis.tokens[0].kind, TokenKind::Roman);
-    }
-
-    #[test]
-    fn digits_are_one_number_token() {
-        let analysis = segment(&index(), "我2026去１２");
-        let kinds: Vec<_> = analysis
-            .tokens
-            .iter()
-            .map(|t| (t.surface.as_str(), t.kind))
-            .collect();
-        assert_eq!(
-            kinds,
-            [
-                ("我", TokenKind::Word),
-                ("2026", TokenKind::Number),
-                ("去", TokenKind::Word),
-                ("１２", TokenKind::Number),
-            ]
+        assert_eq!(best, [(1, 9, Some("食飯"))]);
+        assert!(
+            analysis
+                .edges
+                .iter()
+                .any(|e| e.surface == "tsiah" && e.word.is_some())
         );
     }
 
     #[test]
-    fn stray_combining_mark_is_a_symbol_not_a_roman_word() {
-        let analysis = segment(&index(), "\u{0300}我");
-        assert_eq!(analysis.tokens[0].kind, TokenKind::Other);
-        assert_eq!(analysis.tokens[0].tl, None);
-    }
-
-    #[test]
     fn empty_text_has_no_tokens() {
-        let analysis = segment(&index(), "");
-        assert!(analysis.tokens.is_empty());
-        assert_eq!(analysis.cost, 0.0);
+        assert_eq!(convert(&index(), ""), Analysis::default());
     }
 }

@@ -1,7 +1,5 @@
-//! Character classes that decide where the lattice runs.
-//!
-//! Han-Lo text mixes Hanji with romanized words (TL or POJ). Only Hanji runs
-//! go through the dictionary lattice; a romanized run is one token as written.
+//! Character classes: which characters form a romanized run the converter
+//! reads, and which Han characters the evaluation compares.
 
 /// A Han ideograph, including the extension blocks Taigi Hanji use (𪜶, 𫝛).
 pub fn is_han(c: char) -> bool {

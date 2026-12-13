@@ -67,10 +67,6 @@ textarea {
   border-bottom-style: dotted;
 }
 
-.token.unknown {
-  border-bottom-color: #b3261e;
-}
-
 ruby.token {
   cursor: pointer;
 }
@@ -84,8 +80,9 @@ ruby.token:focus-visible {
   min-height: 1.5em;
 }
 
-.tl {
-  font-size: 1.125rem;
+.hanji {
+  font-size: 1.5rem;
+  min-height: 1.5em;
 }
 
 .note {

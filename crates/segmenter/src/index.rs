@@ -1,26 +1,37 @@
-//! The word index: Hanji surface → its TL readings with frequencies.
+//! The word index, keyed by reading: toneless TL syllables → the words that
+//! read so, each with its Hanji, its TL reading, its tones and frequency.
 //!
 //! Built from the TSV that `build-index` writes (`hanzi\ttl\tfrequency` per
-//! line). A word is the `(hanzi, tl)` pair; one surface keeps every reading.
+//! line). A word is the `(hanzi, tl)` pair.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-/// One TL reading of a surface.
+use crate::romanization::parse_reading;
+
+/// One dictionary word.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Reading {
+pub struct Entry {
+    pub hanzi: String,
     pub tl: String,
+    /// One tone (1–9) per syllable.
+    pub tones: Vec<u8>,
     pub frequency: u64,
 }
 
-/// Hanji surface → readings, ordered by frequency (highest first). Equal
-/// frequencies keep TSV order, which `build-index` sets (Kautian's main
-/// reading first, then the more widespread accent).
+/// Toneless reading key → words, highest frequency first (equal frequencies
+/// keep TSV order, which `build-index` sets).
 #[derive(Debug, Default)]
 pub struct Index {
-    entries: HashMap<String, Vec<Reading>>,
+    entries: HashMap<String, Vec<Entry>>,
+    /// Every proper prefix of a key, so a lattice walk stops as soon as no
+    /// longer word can match.
+    prefixes: HashSet<String>,
+    /// Every toneless syllable of a reading.
+    syllables: HashSet<String>,
+    max_syllables: usize,
     word_count: usize,
-    max_chars: usize,
+    skipped: usize,
     total_frequency: u64,
 }
 
@@ -39,8 +50,14 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
+/// The lookup key of a toneless syllable sequence.
+pub fn key<'a>(bases: impl IntoIterator<Item = &'a str>) -> String {
+    bases.into_iter().collect::<Vec<_>>().join("-")
+}
+
 impl Index {
-    /// Parses the `build-index` TSV. Empty lines are skipped.
+    /// Parses the `build-index` TSV. Empty lines are skipped; a reading that
+    /// does not parse as TL / POJ syllables is counted in `skipped`.
     pub fn from_tsv(text: &str) -> Result<Self, ParseError> {
         let mut index = Index::default();
         for (number, line) in text.lines().enumerate() {
@@ -65,39 +82,52 @@ impl Index {
                 .map_err(|_| error("frequency is not an unsigned integer"))?;
             index.insert(hanzi, tl, frequency);
         }
-        for readings in index.entries.values_mut() {
+        for entries in index.entries.values_mut() {
             // Stable: equal frequencies keep TSV order.
-            readings.sort_by_key(|r| std::cmp::Reverse(r.frequency));
+            entries.sort_by_key(|e| std::cmp::Reverse(e.frequency));
         }
         Ok(index)
     }
 
     fn insert(&mut self, hanzi: &str, tl: &str, frequency: u64) {
-        self.max_chars = self.max_chars.max(hanzi.chars().count());
-        self.total_frequency += frequency;
+        let Some(syllables) = parse_reading(tl) else {
+            self.skipped += 1;
+            return;
+        };
+        let bases: Vec<&str> = syllables.iter().map(|s| s.base.as_str()).collect();
+        for n in 1..bases.len() {
+            self.prefixes.insert(key(bases[..n].iter().copied()));
+        }
+        self.syllables.extend(bases.iter().map(|b| (*b).to_owned()));
+        self.max_syllables = self.max_syllables.max(bases.len());
         self.word_count += 1;
-        self.entries
-            .entry(hanzi.to_owned())
-            .or_default()
-            .push(Reading {
-                tl: tl.to_owned(),
-                frequency,
-            });
+        self.total_frequency += frequency;
+        self.entries.entry(key(bases)).or_default().push(Entry {
+            hanzi: hanzi.to_owned(),
+            tl: tl.to_owned(),
+            tones: syllables.iter().map(|s| s.tone.unwrap_or(1)).collect(),
+            frequency,
+        });
     }
 
-    /// Readings of `surface`, highest frequency first; empty when unknown.
-    pub fn readings(&self, surface: &str) -> &[Reading] {
-        self.entries.get(surface).map_or(&[], Vec::as_slice)
+    /// Words reading `key`, highest frequency first; empty when none.
+    pub fn entries(&self, key: &str) -> &[Entry] {
+        self.entries.get(key).map_or(&[], Vec::as_slice)
     }
 
-    /// Length in chars of the longest surface.
-    pub fn max_chars(&self) -> usize {
-        self.max_chars
+    /// Whether some longer key starts with `key`.
+    pub fn is_prefix(&self, key: &str) -> bool {
+        self.prefixes.contains(key)
     }
 
-    /// Sum of every reading's frequency.
-    pub fn total_frequency(&self) -> u64 {
-        self.total_frequency
+    /// Whether `base` is a syllable of some reading.
+    pub fn has_syllable(&self, base: &str) -> bool {
+        self.syllables.contains(base)
+    }
+
+    /// Syllables in the longest reading.
+    pub fn max_syllables(&self) -> usize {
+        self.max_syllables
     }
 
     /// Number of words: `(hanzi, tl)` pairs.
@@ -105,13 +135,14 @@ impl Index {
         self.word_count
     }
 
-    /// Number of distinct surfaces.
-    pub fn len(&self) -> usize {
-        self.entries.len()
+    /// Lines whose reading did not parse.
+    pub fn skipped(&self) -> usize {
+        self.skipped
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+    /// Sum of every word's frequency.
+    pub fn total_frequency(&self) -> u64 {
+        self.total_frequency
     }
 }
 
@@ -120,31 +151,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn readings_are_ordered_by_frequency_then_file_order() {
-        let index = Index::from_tsv("重\ttāng\t10\n重\ttîng\t30\n重\ttiōng\t10\n").unwrap();
-        let tls: Vec<_> = index.readings("重").iter().map(|r| r.tl.as_str()).collect();
-        assert_eq!(tls, ["tîng", "tāng", "tiōng"]);
-        assert_eq!(index.total_frequency(), 50);
-    }
-
-    #[test]
-    fn max_chars_counts_chars_not_bytes() {
-        let index = Index::from_tsv("𪜶\tin\t1\n台灣\ttâi-uân\t2\n").unwrap();
-        assert_eq!(index.max_chars(), 2);
-        assert_eq!(index.len(), 2);
-    }
-
-    #[test]
-    fn word_count_counts_hanzi_tl_pairs() {
-        let index = Index::from_tsv("重\ttāng\t1\n重\ttîng\t1\n我\tguá\t1\n").unwrap();
+    fn entries_are_keyed_by_toneless_reading_and_ordered_by_frequency() {
+        let index = Index::from_tsv("重\ttāng\t10\n重\ttîng\t30\n動\ttāng\t20\n").unwrap();
+        let hanzi: Vec<_> = index
+            .entries("tang")
+            .iter()
+            .map(|e| e.hanzi.as_str())
+            .collect();
+        assert_eq!(hanzi, ["動", "重"]);
+        assert_eq!(index.entries("ting")[0].tones, [5]);
         assert_eq!(index.word_count(), 3);
-        assert_eq!(index.len(), 2);
+        assert_eq!(index.total_frequency(), 60);
     }
 
     #[test]
-    fn unknown_surface_has_no_readings() {
-        let index = Index::from_tsv("我\tguá\t1\n").unwrap();
-        assert!(index.readings("你").is_empty());
+    fn prefixes_and_syllables_cover_multi_syllable_readings() {
+        let index = Index::from_tsv("食飯\ttsia̍h-pn̄g\t1\n一個外月\ttsi̍t kò-guā-gue̍h\t1\n").unwrap();
+        assert!(index.is_prefix("tsiah"));
+        assert!(!index.is_prefix("tsiah-png"));
+        assert!(index.is_prefix("tsit-ko-gua"));
+        assert_eq!(index.entries("tsit-ko-gua-gueh")[0].hanzi, "一個外月");
+        assert!(index.has_syllable("png"));
+        assert_eq!(index.max_syllables(), 4);
+    }
+
+    #[test]
+    fn unparsable_readings_are_skipped_not_fatal() {
+        let index = Index::from_tsv("會\t原住民\t1\n我\tguá\t1\n").unwrap();
+        assert_eq!(index.skipped(), 1);
+        assert_eq!(index.word_count(), 1);
     }
 
     #[test]
@@ -155,10 +190,6 @@ mod tests {
                 line: 2,
                 reason: "expected 3 tab-separated fields"
             }
-        );
-        assert_eq!(
-            Index::from_tsv("我\tguá\tmany\n").unwrap_err().reason,
-            "frequency is not an unsigned integer"
         );
     }
 }

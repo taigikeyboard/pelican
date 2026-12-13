@@ -15,9 +15,9 @@ reference for the TaigiKeyboard engine, which keeps its own implementation
 | # | Phase | Status |
 |---|---|---|
 | 0 | Roadmap (this file) | Merged |
-| 1 | Evaluation harness, Han-Lo → TL (PR #1) | Awaiting merge |
-| 2 | Evaluation for romanization → Hanji: Kautian Tâi-lô in (toned and toneless), Kautian Hanji expected | Pending |
-| 3 | Converter v1: input normalization (TL / POJ, marks / digits / none), syllabification of spaceless input, reading-keyed word lattice, unigram Viterbi; page switched to the new direction | Pending |
+| 1 | Evaluation harness, Han-Lo → TL (PR #1; replaced by phase 2) | Merged |
+| 2 | Evaluation for romanization → Hanji: Kautian Tâi-lô in (toned and toneless), Kautian Hanji expected | Done |
+| 3 | Converter v1: input normalization (TL / POJ, marks / digits / none), syllabification of spaceless input, reading-keyed word lattice, unigram Viterbi; page switched to the new direction | Done |
 | 4 | `(hanzi, tl)` word bigram with backoff, trained on iCorpus Hanji–Tâi-lô (CC BY 4.0) | Pending |
 | 5 | Reading-constrained rescoring with a character n-gram trained on plain Hanji text (permissive / share-alike sources) | Pending |
 | 6 | Candidate: small non-autoregressive model (CTC), only once phases 4–5 show where a dictionary model stops | Not planned |
@@ -31,13 +31,13 @@ milestones.
 
 - Input: each Kautian sentence's Tâi-lô, in three forms — as written, tone
   marks removed, and tone marks and spaces removed (continuous typing).
-- Expected: the sentence's Hanji. Metrics: character accuracy over aligned
-  sentences, sentence exact match, word-boundary F1 against Kautian's word
-  items.
+- Expected: the sentence's Hanji. Metrics: Han character accuracy by edit
+  distance, sentence exact match, word-boundary P / R / F1 in letter offsets
+  against Kautian's word items (`crates/eval/src/score.rs`).
 - Same dev / holdout split as phase 1 (by headword). Kautian sentences stay
   evaluation-only (CC BY-ND; USER 2026-12-13).
-- Open: Hanji variants (台 / 臺) count as errors in v1; a variant-aware score
-  is a later option.
+- Hanji variants (台 / 臺) count as errors; a variant-aware score is a later
+  option.
 
 ### 3. Converter v1
 
@@ -46,19 +46,41 @@ position becomes a node, unigram cost, Viterbi
 (`references/akaza/libakaza/src/graph/segmenter.rs:61-110`,
 `graph/graph_resolver.rs:121-200`, cost `libakaza/src/cost.rs:2-16`).
 
-- Input normalization: lowercase, NFD → tone from marks or digits, POJ
-  spellings mapped to TL syllables (`ch`→`ts`, `o͘`→`oo`, `ⁿ`→`nn`,
-  `oa`→`ua`, `oe`→`ue`, `ek`→`ik`, `eng`→`ing`), tone kept when given.
-- Syllabification: the syllable inventory is every syllable of the index's
-  TL readings; spaceless input is cut at every inventory syllable, and the
-  lattice — not a greedy cut — decides.
-- Index: keyed by toneless syllable sequence; a node whose tones disagree with
-  typed tones is dropped, a toneless syllable matches any tone.
-- Cost: `-ln((freq+1)/(total+1))` as today, plus a fixed penalty for a
-  toneless match when a toned reading was typed nowhere (mozc's key-correction
-  pattern, `references/mozc/src/converter/key_corrector.cc:510-518`) — tuned
-  on dev.
-- A run no dictionary reading covers stays in romanization (Han-Lo output).
+- Input normalization (`crates/segmenter/src/romanization.rs`): lowercase,
+  NFD, tone from a mark or a final digit 1–9 (a mark and a digit together are
+  rejected, like two marks), POJ spellings mapped to TL (`chh`→`tsh`,
+  `ch`→`ts`, `o͘`→`oo`, `ⁿ`→`nn`, `oa`→`ua`, `oe`→`ue`, `ou`→`oo`, final
+  `ek`→`ik` and `eng`→`ing`). The neutral-tone digit `0` is not accepted yet.
+- Syllabification: the inventory is every syllable of the index's readings;
+  every span that parses as an inventory syllable is a lattice candidate, and
+  Viterbi — not a greedy cut — decides. Spaces and hyphens only separate
+  syllables.
+- Index: keyed by toneless syllable sequence. A syllable typed without a tone
+  matches any tone; in a run that writes a tone anywhere, an unmarked syllable
+  is tone 1 or 4, as in a dictionary reading.
+- Cost: `-ln((freq+1)/(total+1))` plus 6.0 per syllable whose typed tone
+  differs from the word's (mozc's key-correction penalty,
+  `references/mozc/src/converter/key_corrector.cc:510-518`); dev plateaus
+  from 6 up. A known syllable no word covers stays romanized (25.0), an
+  unparsable letter too (35.0).
+- `build-index` orders equal frequencies standard Hanji first (`is_variant`
+  last): +5.5 points written. Discounting variant frequencies further gave
+  under 1.1 points and was not kept.
+- Known limit: accepting POJ makes spaceless TL readable across syllable
+  boundaries (`khoan` = kho+an also reads 款 khuán).
+
+Dev results (6,159 sentences), Han characters / sentences exact /
+word-boundary F1:
+
+| Input | v1 |
+|---|---|
+| written | 86.9% / 20.1% / 90.4% |
+| toneless | 75.4% / 7.0% / 88.0% |
+| continuous | 71.6% / 5.3% / 85.7% |
+
+Top remaining errors: context (的 / 會 ê, 一 / 這 tsit, 是 / 時) for phase 4;
+orthography the dictionary frequencies disagree with Kautian on (不 / 毋,
+的 / 个, 着 / 著, 囝 / 囡).
 
 ### 4. Word bigram
 
