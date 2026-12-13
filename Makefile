@@ -8,10 +8,18 @@
 # from one commit of taigikeyboard main (scripts/fetch-dictionary.sh).
 # DICT_CSV=<taigikeyboard>/dictionary/output/dictionary.csv: a local checkout;
 # its licence defaults to the checkout's dictionary/LICENSE.
+#
+# `make eval` scores the segmenter on Kautian example sentences (README §
+# Evaluation): EVAL_SET=dev (default) or holdout; EXAMPLES=<taigikeyboard>/
+# corpus/taigi-typing/exampleSentences.js uses a local checkout. It builds
+# the index only when build/index.tsv is missing: after changing DICT_CSV or
+# the dictionary, run `make index` first. The pinned example file is
+# downloaded once per pinned commit.
 
 WASM := target/wasm32-unknown-unknown/release/segmenter_wasm.wasm
 PORT ?= 8000
 TSC := node_modules/.bin/tsc
+EVAL_SET ?= dev
 
 ifdef DICT_CSV
 DICT_LICENSE ?= $(dir $(DICT_CSV))../LICENSE
@@ -23,12 +31,37 @@ DICT_SNAPSHOT = taigikeyboard commit $$(cat build/dict/REF)
 INDEX_DEPS := fetch-dictionary
 endif
 
-.PHONY: build index fetch-dictionary wasm page serve test lint check-wasm-bindgen clean
+# taigikeyboard pins its corpus/taigi-typing submodule (luke871016/taigi_typing)
+# at this commit; move the pin with taigikeyboard's.
+EXAMPLES_COMMIT := 3bd508ee013c8172afb6e0f50de829859da84d06
+EXAMPLES_CACHE := build/eval/exampleSentences-$(EXAMPLES_COMMIT).js
+
+ifndef EXAMPLES
+EXAMPLES := $(EXAMPLES_CACHE)
+EVAL_DEPS := $(EXAMPLES_CACHE)
+endif
+
+.PHONY: build index fetch-dictionary eval wasm page serve test lint check-wasm-bindgen clean
 
 build: index wasm page
 
 fetch-dictionary:
 	scripts/fetch-dictionary.sh build/dict
+
+# Downloaded to a temporary name first, so an interrupted download never
+# leaves a truncated cache behind.
+$(EXAMPLES_CACHE):
+	mkdir -p build/eval
+	curl -fsSL --retry 3 -o $@.part https://raw.githubusercontent.com/luke871016/taigi_typing/$(EXAMPLES_COMMIT)/exampleSentences.js
+	mv $@.part $@
+
+# Order-only: a missing index is built, an existing one is used as is.
+build/index.tsv:
+	$(MAKE) index
+
+eval: $(EVAL_DEPS) | build/index.tsv
+	mkdir -p build/eval
+	cargo run --release -q -p eval -- build/index.tsv $(EXAMPLES) $(EVAL_SET) build/eval/$(EVAL_SET)-rows.tsv
 
 index: $(INDEX_DEPS)
 	mkdir -p build dist

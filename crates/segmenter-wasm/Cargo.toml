@@ -11,5 +11,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 segmenter = { workspace = true, features = ["serde"] }
-serde_json = "1"
+serde_json = { workspace = true }
 wasm-bindgen = { workspace = true }
