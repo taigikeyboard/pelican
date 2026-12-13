@@ -1,10 +1,11 @@
-# Roadmap: romanization → words → Hanji
+# Roadmap: romanization → words → Hàn-Lô lām
 
 The page changes direction: the reader types romanization only (TL or POJ;
 tone marks, tone digits or no tones; spaces or none, e.g. `guabehkhitsiahpng`),
-and the converter segments it into words and writes each word in Hanji. The
-Han-Lo → Tâi-lô mode is removed (USER 2026-12-13: keep romanization → Hanji
-only).
+and the converter segments it into words and writes each word in Hanji or,
+from phase 4, in Hàn-Lô lām — each word in the script published Han-Lo text
+uses for it. The Han-Lo → Tâi-lô mode is removed (USER 2026-12-13: keep
+romanization → Hanji only).
 
 This repository is an experiment: an approach that tests well here is a
 reference for the TaigiKeyboard engine, which keeps its own implementation
@@ -18,9 +19,10 @@ reference for the TaigiKeyboard engine, which keeps its own implementation
 | 1 | Evaluation harness, Han-Lo → TL (PR #1; replaced by phase 2) | Merged |
 | 2 | Evaluation for romanization → Hanji: Kautian Tâi-lô in (toned and toneless), Kautian Hanji expected | Done |
 | 3 | Converter v1: input normalization (TL / POJ, marks / digits / none), syllabification of spaceless input, reading-keyed word lattice, unigram Viterbi; page switched to the new direction | Done |
-| 4 | `(hanzi, tl)` word bigram with backoff, trained on iCorpus Hanji–Tâi-lô (CC BY 4.0) | Pending |
-| 5 | Reading-constrained rescoring with a character n-gram trained on plain Hanji text (permissive / share-alike sources) | Pending |
-| 6 | Candidate: small non-autoregressive model (CTC), only once phases 4–5 show where a dictionary model stops | Not planned |
+| 4 | Hàn-Lô lām: per-word script choice trained on tsbp — 4a script prior, 4b context | In progress |
+| 5 | `(hanzi, tl)` word bigram with backoff, trained on iCorpus Hanji–Tâi-lô (CC BY 4.0) | Pending |
+| 6 | Reading-constrained rescoring with a character n-gram trained on plain Hanji text (permissive / share-alike sources) | Pending |
+| 7 | Candidate: small non-autoregressive model (CTC), only once phases 5–6 show where a dictionary model stops | Not planned |
 
 Every phase reports the Phase 2 dev numbers before and after; holdout only at
 milestones.
@@ -82,7 +84,45 @@ Top remaining errors: context (的 / 會 ê, 一 / 這 tsit, 是 / 時) for phas
 orthography the dictionary frequencies disagree with Kautian on (不 / 毋,
 的 / 个, 着 / 著, 囝 / 囡).
 
-### 4. Word bigram
+### 4. Hàn-Lô lām: per-word script choice
+
+The output becomes Hàn-Lô lām (USER 2026-12-13: focus on Hàn-Lô lām; output
+Hàn-Lô lām only): each word is written in Hanji or in romanization, as
+published Han-Lo text writes it. A romanized word shows the dictionary TL
+with tone marks (toneless `ai` → `ài`).
+
+Evidence (TaigiKeyboard `docs/reports/2026-12-07-hanlo-usage-tsbp.md`): the
+300 most frequent romanized words cover 80 % of romanized tokens (function
+words, particles: `ê`, `tī`, `kap`, `mā`, `koh`); a middle band (`ài` / 愛,
+`ē` / 會) follows the neighbouring words — 95.3 % per-word default → 97.3 %
+with previous and next token on eleven such words. The earlier
+`taigi-hanlo-converter` model only learned to spot Latin script (every Hanji
+labelled HAN); the correct setup neutralizes the script of the input and keeps
+the written script as the label.
+
+- Data: 台文通訊BONG報 (tsbp) from taigikeyboard/taigi-corpus
+  `data/normalized/tsbp.jsonl` (2,265 articles, 2012–2026), fetched at build
+  time at a pinned commit. Licence unknown; the corpus notes say a formal
+  release needs the editors' permission. Trained on and shipped by USER
+  decision (2026-12-13). Split by article: dev / holdout as for Kautian.
+- Neutralization: each romanized token → its reading (TL / POJ parsed to
+  canonical TL syllables with tones); each Hanji run → dictionary words with
+  readings by the old Hanji lattice (unigram, `d38a591`). Every word becomes
+  `(reading, script)`; the reading is the key, so a romanized `ê` and a Hanji
+  的 / 个 read `ê` count for the same word.
+- 4a. Script prior: P(romanized | reading) from tsbp counts, smoothed toward
+  the LKK recommended-romanization list (dictionary column `lkk`) for readings
+  tsbp rarely shows. The converter picks words as now, then writes each
+  chosen word in its likelier script — segmentation is untouched, as in the
+  report's twin-within-span design.
+- 4b. Context: `(previous reading, reading, next reading) → script` with
+  backoff to `(previous, reading)`, `(reading, next)`, then 4a.
+- Evaluation: (1) script accuracy on tsbp dev words, with romanized
+  precision / recall, against all-Hanji and LKK-only baselines; (2) the
+  Kautian Hanji score stays, computed on the chosen words before the script
+  step, so word choice and script choice are measured apart.
+
+### 5. Word bigram
 
 - Data: `icorpus_hanji` in taigikeyboard/taigi-corpus — 64,110 lines,
   365,790 Hanji words, each aligned with its Tâi-lô (numeric tones), CC BY 4.0,
@@ -93,9 +133,9 @@ orthography the dictionary frequencies disagree with Kautian on (不 / 毋,
 - Evaluated on Kautian (a different source and genre), so the number is an
   out-of-domain one.
 
-### 5. Character n-gram rescoring
+### 6. Character n-gram rescoring
 
-- The n-best paths from phase 4 are rescored with a Hanji character 1–3-gram
+- The n-best paths from phase 5 are rescored with a Hanji character 1–3-gram
   or pair-PMI table; only candidates that match the input reading are scored
   (setsuna `references/setsuna-ime/crates/engine/src/pipeline/rescore.rs:1-30`,
   `crates/ime-core/src/char_ngram.rs:1-12`; Asteria
@@ -107,9 +147,11 @@ orthography the dictionary frequencies disagree with Kautian on (不 / 毋,
 | Mainstream practice | Source | This plan |
 |---|---|---|
 | Reading-keyed prefix lattice, Viterbi | akaza `graph/segmenter.rs:61`, mozc `converter/immutable_converter.cc:667` | Phase 3 |
-| Unigram + bigram word costs with unknown-bigram fallback | akaza `graph/lattice_graph.rs:165` | Phase 4 |
+| Unigram + bigram word costs with unknown-bigram fallback | akaza `graph/lattice_graph.rs:165` | Phase 5 |
+| A second script form of the same reading as its own candidate (hiragana / katakana nodes beside the kanji words) | akaza `graph/graph_builder.rs:104-175` | Phase 4 (romanized form of each word) |
+| Script choice from context, backoff table | TaigiKeyboard `docs/reports/2026-12-07-hanlo-usage-tsbp.md` § Context dependence | Phase 4b |
 | Fixed penalty for a corrected / fuzzy key | mozc `converter/key_corrector.cc:510` | Phase 3 (toneless) |
-| Model only rescores candidates that match the reading | setsuna `pipeline/rescore.rs`, Zenzai `ZenzCandidateEvaluator.swift:369` | Phase 5 |
+| Model only rescores candidates that match the reading | setsuna `pipeline/rescore.rs`, Zenzai `ZenzCandidateEvaluator.swift:369` | Phase 6 |
 | Dev / holdout discipline | BopoMola `eval/README.md` | Phases 1–2 |
 
 Deliberately not adopted:
@@ -120,3 +162,4 @@ Deliberately not adopted:
   10^8 reading–text pairs and a GGUF runtime in the browser.
 - LLM APIs (Sumibi, hatoko, rakukan's external model): the page stays
   offline and static.
+- A neural HAN / LO token classifier (`taigi-hanlo-converter`): its labels leak the script; a context table captures the measured gain at a fraction of the size, and a neural model is worth trying only if evaluation shows a gap the table leaves.
