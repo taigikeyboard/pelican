@@ -3,7 +3,7 @@
 Segments Taiwanese Hokkien (Taigi) Han-Lo text into words and gives each word
 its Tâi-lô reading, entirely in the browser.
 
-**Page**: <https://taigikeyboard.github.io/taigi-segmenter/>
+**Page**: <https://taigikeyboard.tw/taigi-segmenter/>
 
 ```
 紅嬰仔哭甲一身軀汗。  →  紅嬰仔/âng-inn-á 哭/khàu 甲/kàu 一/tsi̍t 身軀/sin-khu 汗/kuānn 。
