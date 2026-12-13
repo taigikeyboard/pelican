@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="nan-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Taigi Segmenter</title>
+  <meta name="description" content="Segment Taiwanese Hokkien Han-Lo text into words and read each word in Tâi-lô, entirely in the browser.">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="main.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Taigi Segmenter</h1>
+    <p>Segments Han-Lo text into words and gives each word its Tâi-lô reading. Runs in your browser; text never leaves the page.</p>
+  </header>
+
+  <main>
+    <label for="input">Text</label>
+    <textarea id="input" rows="4" spellcheck="false">紅嬰仔哭甲一身軀汗。我欲佇臺北車頭落車，tsit-má 欲去食飯。</textarea>
+
+    <p id="status" role="status">Loading dictionary…</p>
+
+    <section aria-labelledby="words-heading">
+      <h2 id="words-heading">Words</h2>
+      <div id="words" class="words" lang="nan-Hant-TW"></div>
+      <p class="note">Select a word to see its other readings.</p>
+      <p id="readings" class="readings" aria-live="polite"></p>
+    </section>
+
+    <section aria-labelledby="tl-heading">
+      <h2 id="tl-heading">Tâi-lô</h2>
+      <p id="tl" class="tl" lang="nan-Latn-TW"></p>
+    </section>
+
+    <details id="lattice-details">
+      <summary>Lattice</summary>
+      <p class="note">Every dictionary word that matches the Hanji runs. Lower cost wins; the chosen path is marked.</p>
+      <div id="lattice"></div>
+    </details>
+  </main>
+
+  <footer>
+    <p>
+      Dictionary: <a href="https://github.com/taigikeyboard/taigikeyboard/tree/main/dictionary">TaigiKeyboard dictionary</a>,
+      merged from several sources under their own terms — see <a href="DATA-LICENSE.md">the dictionary licences</a>.
+      Code: <a href="https://github.com/taigikeyboard/taigi-segmenter">taigi-segmenter</a>, Apache-2.0.
+    </p>
+  </footer>
+</body>
+</html>
