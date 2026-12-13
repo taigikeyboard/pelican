@@ -1,15 +1,16 @@
 # Taigi Segmenter
 
 Type Taiwanese Hokkien (Taigi) in romanization and get it split into words
-and written in Hanji, entirely in the browser. Input is Tâi-lô or
+and written in Hàn-Lô lām — each word in Hanji or in romanization, the way
+published Han-Lo text writes it — entirely in the browser. Input is Tâi-lô or
 Pe̍h-ōe-jī, with tone marks, tone digits or no tones, with or without spaces.
 
 **Page**: <https://taigikeyboard.tw/taigi-segmenter/>
 
 ```
-Guá beh khì tsia̍h-pn̄g.   →  我欲去食飯.
-guabehkhitsiahpng         →  我欲去食飯
-goa2 si7 tai5-oan5-lang5  →  我是台員人
+guabehkhitsiahpng                     →  我beh去食飯
+tsit-ma lang long e ai kong tai-gi    →  tsit-má人lóng ê ài講台語
+Lí ài khì tī tâi-pak kap guá tsò-hué  →  你ài去tī台北kap我做伙
 ```
 
 This is an experiment: an approach that tests well here is a reference for
@@ -32,21 +33,27 @@ driven) and runs client-side in WebAssembly like
 3. A word's cost is its negative log frequency, plus a penalty per syllable
    whose typed tone disagrees with the word's. A syllable no word covers stays
    romanized, at a higher cost. Viterbi picks the cheapest path.
+4. Each chosen word is written in Hanji or in romanization (its dictionary
+   TL, tones restored) by how often published Han-Lo text — 台文通訊BONG報 —
+   romanizes its reading, smoothed toward the LKK recommended-romanization
+   list for readings that text rarely shows.
 
-There is no context model yet (no bigram): a reading always takes its most
-frequent word. Phase 4 of the roadmap adds one.
+There is no context model yet: a reading always takes its most frequent word
+and its most frequent script. The roadmap adds context next.
 
-The page fetches the wasm module (≈200 KB) and the gzipped index (≈1.3 MB)
-from the same origin; there is no server-side code.
+The page fetches the wasm module (≈200 KB), the gzipped index (≈1.3 MB) and
+the script counts (≈75 KB) from the same origin; there is no server-side
+code.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `crates/segmenter` | The converter: romanization parsing, reading index, lattice + Viterbi |
+| `crates/segmenter` | The converter: romanization parsing, reading index, lattice + Viterbi, script choice |
 | `crates/segmenter-wasm` | wasm-bindgen bindings for the page |
 | `crates/build-index` | `dictionary.csv` → `index.tsv` |
-| `crates/eval` | `make eval`: scores against Kautian example sentences |
+| `crates/train-script` | `make script`: tsbp → `script.tsv` (Hàn-Lô lām counts) and its score |
+| `crates/eval` | `make eval`: scores word choice against Kautian example sentences |
 | `web/` | The page (HTML, CSS, TypeScript) |
 | `docs/roadmap.md` | Phases and the references behind them |
 
@@ -75,7 +82,7 @@ cargo run -p segmenter --example convert -- build/index.tsv guabehkhitsiahpng
 
 ## Evaluation
 
-`make eval` scores the converter against the example sentences of the MOE
+`make eval` scores the word choice against the example sentences of the MOE
 Taiwanese Hokkien dictionary (教育部臺灣台語常用詞辭典): 7,787 sentences in Hanji
 with Kautian's Tâi-lô, from [taigi_typing](https://github.com/luke871016/taigi_typing)'s
 `exampleSentences.js` at the commit taigikeyboard pins as
@@ -104,13 +111,38 @@ dictionary's frequencies do not always follow (`的` / `个`, `不` / `毋`). Th
 sentences are CC BY-ND 3.0 TW and are used here for evaluation only: nothing
 learned from them is in the deployed page.
 
-Current dev score (6,159 sentences; v1, dictionary unigram):
+Word choice, current dev score (6,159 sentences; v1, dictionary unigram;
+scored before the script step):
 
 | Input | hanji characters | sentences exact | word-boundary F1 | sentence boundaries |
 |---|---|---|---|---|
 | written | 86.9% | 20.1% | 90.4% | 20.4% |
 | toneless | 75.4% | 7.0% | 88.0% | 15.2% |
 | continuous | 71.6% | 5.3% | 85.7% | 12.4% |
+
+
+### Script choice (Hàn-Lô lām)
+
+`make script` trains the script counts on 台文通訊BONG報 (tsbp) articles and
+scores them on EVAL_SET. Each word of an article is neutralized to its
+reading, so the input never shows the answer and the label is the script its
+author chose. Both scripts are cut into words by the converter's own
+dictionary: a romanized stretch is read by the converter (`khì--ah` → 去 +
+`ah`), a Hanji run by a Hanji lattice. Hanji does not show which reading was
+meant (會 huē / ē), so a Hanji word counts for each of its readings, split by
+dictionary frequency — in training and in scoring. Articles are split by id:
+70 % train, 10 % dev, 20 % holdout (`crates/train-script/src/main.rs`).
+
+The score is the script decision on tsbp's own words, not on converter
+output: a word the converter would pick differently is not tested.
+
+Current dev score (200 articles, 132,688 words):
+
+| Rule | accuracy | romanized precision | romanized recall |
+|---|---|---|---|
+| all Hanji | 71.8% | — | 0.0% |
+| LKK list only | 87.5% | 80.9% | 73.0% |
+| tsbp counts + LKK prior | 91.7% | 89.9% | 79.5% |
 
 ## Data and licences
 
@@ -124,3 +156,10 @@ and others). The build copies taigikeyboard's
 [`dictionary/LICENSE`](https://github.com/taigikeyboard/taigikeyboard/blob/main/dictionary/LICENSE),
 from the same commit as the data, to `DATA-LICENSE.md` on the
 deployed page.
+
+The script counts are learned at deploy time from 台文通訊BONG報
+(<https://tsbp.tgb.org.tw>) as collected in
+[taigikeyboard/taigi-corpus](https://github.com/taigikeyboard/taigi-corpus)
+(`data/normalized/tsbp.jsonl`); only per-reading counts ship, not the text.
+The articles belong to their authors and the editors; the corpus records the
+licence as unknown, with reuse to be confirmed with the editors.

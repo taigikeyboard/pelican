@@ -2,6 +2,7 @@
 #   dist/index.html, style.css, main.js  — the page
 #   dist/pkg/                            — wasm-bindgen output
 #   dist/index.tsv.gz                    — dictionary index
+#   dist/script.tsv.gz                   — Hàn-Lô lām script counts (tsbp)
 #   dist/DATA-LICENSE.md                 — the dictionary sources' licences
 #
 # Unset DICT_CSV: every `make index` downloads dictionary.csv and its licence
@@ -15,6 +16,11 @@
 # the index only when build/index.tsv is missing: after changing DICT_CSV or
 # the dictionary, run `make index` first. The pinned example file is
 # downloaded once per pinned commit.
+#
+# `make script` learns the Hàn-Lô lām script choice from 台文通訊BONG報
+# (tsbp) in taigikeyboard/taigi-corpus at TSBP_COMMIT, downloaded once per
+# pin (TSBP=<taigi-corpus>/data/normalized/tsbp.jsonl: a local checkout),
+# and prints its score on EVAL_SET.
 
 WASM := target/wasm32-unknown-unknown/release/segmenter_wasm.wasm
 PORT ?= 8000
@@ -36,14 +42,23 @@ endif
 EXAMPLES_COMMIT := 3bd508ee013c8172afb6e0f50de829859da84d06
 EXAMPLES_CACHE := build/eval/exampleSentences-$(EXAMPLES_COMMIT).js
 
+# taigikeyboard/taigi-corpus commit that last changed tsbp.jsonl.
+TSBP_COMMIT := d76ee3aed7dd787a2136ffc444776b7d18979d9c
+TSBP_CACHE := build/tsbp-$(TSBP_COMMIT).jsonl
+
+ifndef TSBP
+TSBP := $(TSBP_CACHE)
+SCRIPT_DEPS := $(TSBP_CACHE)
+endif
+
 ifndef EXAMPLES
 EXAMPLES := $(EXAMPLES_CACHE)
 EVAL_DEPS := $(EXAMPLES_CACHE)
 endif
 
-.PHONY: build index fetch-dictionary eval wasm page serve test lint check-wasm-bindgen clean
+.PHONY: build index script fetch-dictionary eval wasm page serve test lint check-wasm-bindgen clean
 
-build: index wasm page
+build: index script wasm page
 
 fetch-dictionary:
 	scripts/fetch-dictionary.sh build/dict
@@ -55,6 +70,11 @@ $(EXAMPLES_CACHE):
 	curl -fsSL --retry 3 -o $@.part https://raw.githubusercontent.com/luke871016/taigi_typing/$(EXAMPLES_COMMIT)/exampleSentences.js
 	mv $@.part $@
 
+$(TSBP_CACHE):
+	mkdir -p build
+	curl -fsSL --retry 3 -o $@.part https://raw.githubusercontent.com/taigikeyboard/taigi-corpus/$(TSBP_COMMIT)/data/normalized/tsbp.jsonl
+	mv $@.part $@
+
 # Order-only: a missing index is built, an existing one is used as is.
 build/index.tsv:
 	$(MAKE) index
@@ -62,6 +82,11 @@ build/index.tsv:
 eval: $(EVAL_DEPS) | build/index.tsv
 	mkdir -p build/eval
 	cargo run --release -q -p eval -- build/index.tsv $(EXAMPLES) $(EVAL_SET) build/eval/$(EVAL_SET)-rows.tsv
+
+script: $(SCRIPT_DEPS) | build/index.tsv
+	mkdir -p dist
+	cargo run --release -q -p train-script -- build/index.tsv $(DICT_CSV) $(TSBP) build/script.tsv $(EVAL_SET)
+	gzip -9 -n -c build/script.tsv > dist/script.tsv.gz
 
 index: $(INDEX_DEPS)
 	mkdir -p build dist

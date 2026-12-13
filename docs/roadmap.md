@@ -104,17 +104,29 @@ the written script as the label.
   `data/normalized/tsbp.jsonl` (2,265 articles, 2012–2026), fetched at build
   time at a pinned commit. Licence unknown; the corpus notes say a formal
   release needs the editors' permission. Trained on and shipped by USER
-  decision (2026-12-13). Split by article: dev / holdout as for Kautian.
-- Neutralization: each romanized token → its reading (TL / POJ parsed to
-  canonical TL syllables with tones); each Hanji run → dictionary words with
-  readings by the old Hanji lattice (unigram, `d38a591`). Every word becomes
-  `(reading, script)`; the reading is the key, so a romanized `ê` and a Hanji
-  的 / 个 read `ê` count for the same word.
+  decision (2026-12-13). Split by article: 70 % train, 10 % dev, 20 %
+  holdout.
+- Neutralization (`crates/train-script`): both scripts are cut by the
+  converter's dictionary — a romanized stretch through `convert` (so
+  `khì--ah` counts as 去 + `ah`, as typing it would), a Hanji run through the
+  old Hanji lattice (unigram, `d38a591`). All-capitals words (`BONG`), URLs
+  and text no word covers are breaks. Every word becomes `(reading key,
+  script)`; a romanized `ê` and a Hanji 的 / 个 read `ê` count for the same
+  key. Hanji hides the reading (會 huē / ē), so a Hanji word's count is
+  split over its readings by dictionary frequency; giving it all to the most
+  frequent reading made secondary readings (ē, tsiânn, leh) look always
+  romanized.
 - 4a. Script prior: P(romanized | reading) from tsbp counts, smoothed toward
   the LKK recommended-romanization list (dictionary column `lkk`) for readings
-  tsbp rarely shows. The converter picks words as now, then writes each
-  chosen word in its likelier script — segmentation is untouched, as in the
-  report's twin-within-span design.
+  tsbp rarely shows (prior 0.9 LKK / 0.05 other, weight 2; dev flat across
+  0.5–8). The converter picks words as now, then writes each chosen word in
+  its likelier script — segmentation is untouched, as in the report's
+  twin-within-span design. Dev: all Hanji 71.8 %, LKK only 87.5 %, tsbp
+  91.7 % (romanized P 89.9 % / R 79.5 %).
+- Known limit: the key is the reading alone, so homophones share a decision
+  (鞋 ê would follow 的 ê). Harmless while the unigram converter always picks
+  a reading's top word; phase 5 (bigram) can pick 鞋, and then the key needs
+  the Hanji too.
 - 4b. Context: `(previous reading, reading, next reading) → script` with
   backoff to `(previous, reading)`, `(reading, next)`, then 4a.
 - Evaluation: (1) script accuracy on tsbp dev words, with romanized

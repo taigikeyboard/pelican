@@ -101,6 +101,20 @@ pub fn parse_reading(tl: &str) -> Option<Vec<Syllable>> {
     syllables.filter(|s| !s.is_empty())
 }
 
+/// A reading as one key with its tones, `tsit4-ma2`: the identity of a word
+/// whichever script it is written in (a romanized `tsit-má` and the Hanji
+/// 這馬 share it). A syllable without a tone writes none.
+pub fn reading_key(syllables: &[Syllable]) -> String {
+    syllables
+        .iter()
+        .map(|s| match s.tone {
+            Some(tone) => format!("{}{tone}", s.base),
+            None => s.base.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +159,14 @@ mod tests {
         // A mark and a digit are two tones, like two marks.
         assert_eq!(parse_syllable("à2", false), None);
         assert_eq!(parse_syllable("我", false), None);
+    }
+
+    #[test]
+    fn reading_keys_carry_tones_in_either_system() {
+        let key = |tl| reading_key(&parse_reading(tl).unwrap());
+        assert_eq!(key("tsit-má"), "tsit4-ma2");
+        assert_eq!(key("chit-má"), "tsit4-ma2");
+        assert_eq!(key("gín--á"), "gin2-a2");
     }
 
     #[test]

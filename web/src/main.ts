@@ -1,5 +1,5 @@
-// Loads the wasm converter and the gzipped dictionary index, then converts
-// the textarea on every edit.
+// Loads the wasm converter, the gzipped dictionary index and the script
+// counts, then converts the textarea to Hàn-Lô lām on every edit.
 
 import init, { Converter } from "./pkg/segmenter_wasm.js";
 
@@ -14,6 +14,7 @@ interface Token {
   surface: string;
   kind: TokenKind;
   candidates: Candidate[];
+  romanized: boolean;
 }
 
 interface Edge {
@@ -33,6 +34,7 @@ interface Output {
 }
 
 const INDEX_URL = "index.tsv.gz";
+const SCRIPT_URL = "script.tsv.gz";
 const INPUT_DELAY_MS = 120;
 const SHOWN_CANDIDATES = 12;
 
@@ -50,10 +52,10 @@ const candidates = element<HTMLParagraphElement>("candidates");
 const latticeDetails = element<HTMLDetailsElement>("lattice-details");
 const lattice = element<HTMLDivElement>("lattice");
 
-async function loadIndex(): Promise<string> {
-  const response = await fetch(INDEX_URL);
+async function loadGzipText(url: string): Promise<string> {
+  const response = await fetch(url);
   if (!response.ok || !response.body) {
-    throw new Error(`${INDEX_URL}: HTTP ${response.status}`);
+    throw new Error(`${url}: HTTP ${response.status}`);
   }
   const text = response.body.pipeThrough(new DecompressionStream("gzip"));
   return new Response(text).text();
@@ -86,9 +88,10 @@ function renderWords(tokens: Token[]): void {
       const ruby = document.createElement("ruby");
       ruby.className = "token word";
       ruby.tabIndex = 0;
-      ruby.append(chosen?.hanzi ?? token.surface);
+      // A romanized word is its TL; a Hanji word shows its TL above it.
+      ruby.append((token.romanized ? chosen?.tl : chosen?.hanzi) ?? token.surface);
       const rt = document.createElement("rt");
-      rt.textContent = chosen?.tl ?? "";
+      rt.textContent = token.romanized ? "" : (chosen?.tl ?? "");
       ruby.append(rt);
       ruby.addEventListener("click", () => showCandidates(token));
       ruby.addEventListener("focus", () => showCandidates(token));
@@ -139,8 +142,12 @@ function render(converter: Converter): void {
 }
 
 async function main(): Promise<void> {
-  const [, indexText] = await Promise.all([init(), loadIndex()]);
-  const converter = new Converter(indexText);
+  const [, indexText, scriptText] = await Promise.all([
+    init(),
+    loadGzipText(INDEX_URL),
+    loadGzipText(SCRIPT_URL),
+  ]);
+  const converter = new Converter(indexText, scriptText);
   status.textContent = `${converter.wordCount().toLocaleString()} words loaded.`;
   render(converter);
   let timer: number | undefined;

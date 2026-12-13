@@ -1,4 +1,4 @@
-//! Romanized Taiwanese Hokkien → words → Hanji.
+//! Romanized Taiwanese Hokkien → words → Hanji or Hàn-Lô lām.
 //!
 //! Input is TL or POJ, with tone marks, tone digits or no tones, with spaces
 //! and hyphens or none (`guabehkhitsiahpng`). Each romanized run becomes a
@@ -16,16 +16,19 @@
 //! - Viterbi picks the cheapest path.
 //!
 //! Everything else in the text (punctuation, Hanji, digits) passes through.
+//! `choose_scripts` then writes each word in Hanji or romanization.
 
 mod index;
 mod romanization;
 mod script;
+mod script_choice;
 
 use unicode_normalization::UnicodeNormalization;
 
 pub use index::{Entry, Index, ParseError};
-pub use romanization::{Syllable, is_tone_mark, parse_reading, parse_syllable};
+pub use romanization::{Syllable, is_tone_mark, parse_reading, parse_syllable, reading_key};
 pub use script::{is_attached_mark, is_digit, is_han, is_hyphen, is_roman_letter};
+pub use script_choice::ScriptModel;
 
 /// Per syllable whose typed tone differs from the word's.
 const TONE_MISMATCH_COST: f64 = 6.0;
@@ -45,7 +48,8 @@ const MAX_SYLLABLE_CHARS: usize = 10;
     serde(rename_all = "lowercase")
 )]
 pub enum TokenKind {
-    /// A dictionary word on the best path, written in Hanji.
+    /// A dictionary word on the best path, written in Hanji or, when
+    /// `romanized`, in its TL.
     Word,
     /// Romanization no word covers, kept as typed.
     Roman,
@@ -72,6 +76,9 @@ pub struct Token {
     /// Every word reading as `surface`, cheapest first; the first is the
     /// one on the best path. Empty unless `kind` is `Word`.
     pub candidates: Vec<Candidate>,
+    /// Whether the word is written in romanization (Hàn-Lô lām,
+    /// `choose_scripts`); its text is then the first candidate's TL.
+    pub romanized: bool,
 }
 
 /// One lattice edge: a span of the input read as one word (or kept
@@ -104,31 +111,76 @@ impl Token {
             surface,
             kind,
             candidates: Vec::new(),
+            romanized: false,
         }
     }
 
-    /// The token as Han-Lo text: a word's Hanji, anything else as typed.
+    /// The token as Han-Lo text: a word in its chosen script, anything else
+    /// as typed.
     pub fn text(&self) -> &str {
-        self.candidates.first().map_or(&self.surface, |c| &c.hanzi)
+        match self.candidates.first() {
+            Some(c) if self.romanized => &c.tl,
+            Some(c) => &c.hanzi,
+            None => &self.surface,
+        }
+    }
+
+    /// Whether the token's text is romanization.
+    fn is_roman_text(&self) -> bool {
+        self.kind == TokenKind::Roman || self.romanized
     }
 }
 
 impl Analysis {
-    /// The converted text. A space or hyphen survives only between two
-    /// romanized tokens (`Tâi-oân` stays `Tâi-oân` when no word covers it);
-    /// between Hanji it is dropped.
+    /// The converted text, spaced as Han-Lo text writes it (`tī 台北 kap lí`):
+    /// Hanji touches its neighbours; two neighbouring romanized words keep a
+    /// typed hyphen run (`khì--ah`, `xyz-qqq`) and are otherwise joined by
+    /// one space, typed or not; a typed space after half-width punctuation
+    /// stays before a romanized word (`ê, beh`).
     pub fn text(&self) -> String {
-        let roman = |i: Option<&Token>| i.is_some_and(|t| t.kind == TokenKind::Roman);
         let mut text = String::new();
-        for (i, token) in self.tokens.iter().enumerate() {
-            if token.kind == TokenKind::Space
-                && !(i > 0 && roman(self.tokens.get(i - 1)) && roman(self.tokens.get(i + 1)))
-            {
+        let mut previous: Option<&Token> = None;
+        let mut separator: Option<&str> = None;
+        for token in &self.tokens {
+            if token.kind == TokenKind::Space {
+                separator = Some(&token.surface);
                 continue;
             }
+            if token.is_roman_text() {
+                match previous {
+                    Some(p) if p.is_roman_text() => {
+                        let hyphens: String = separator
+                            .unwrap_or("")
+                            .chars()
+                            .filter(|&c| is_hyphen(c))
+                            .collect();
+                        text.push_str(if hyphens.is_empty() { " " } else { &hyphens });
+                    }
+                    Some(p)
+                        if p.kind == TokenKind::Other
+                            && p.surface.ends_with(|c: char| c.is_ascii_punctuation())
+                            && separator.is_some_and(|s| s.contains(char::is_whitespace)) =>
+                    {
+                        text.push(' ');
+                    }
+                    _ => {}
+                }
+            }
             text.push_str(token.text());
+            previous = Some(token);
+            separator = None;
         }
         text
+    }
+}
+
+/// Writes each word of `analysis` in the script `model` picks for its
+/// reading. Word choice and segmentation stay as `convert` left them.
+pub fn choose_scripts(analysis: &mut Analysis, model: &ScriptModel) {
+    for token in &mut analysis.tokens {
+        if let Some(syllables) = token.candidates.first().and_then(|c| parse_reading(&c.tl)) {
+            token.romanized = model.romanize(&reading_key(&syllables));
+        }
     }
 }
 
@@ -251,6 +303,7 @@ fn convert_run(
                         surface: e.surface.clone(),
                         kind: TokenKind::Word,
                         candidates: std::mem::take(candidates),
+                        romanized: false,
                     }),
                 }
             }
@@ -601,6 +654,35 @@ mod tests {
                 .iter()
                 .any(|e| e.surface == "tsiah" && e.word.is_some())
         );
+    }
+
+    #[test]
+    fn han_lo_lam_writes_each_word_in_its_script() {
+        // trace: ê → romanized (counts), beh → romanized (LKK prior),
+        // 食飯 / 我 unseen → Hanji. Neighbouring romanized words take a
+        // space; the romanized form is the dictionary TL with tones.
+        let model = ScriptModel::from_tsv("e5\t900\t10\t0\nbeh4\t0\t0\t1\n").unwrap();
+        let mut analysis = convert(&index(), "guabehtsiahpng e");
+        choose_scripts(&mut analysis, &model);
+        assert_eq!(analysis.text(), "我beh食飯ê");
+        let mut analysis = convert(&index(), "e beh");
+        choose_scripts(&mut analysis, &model);
+        assert_eq!(analysis.text(), "ê beh");
+    }
+
+    #[test]
+    fn romanized_neighbours_keep_typed_hyphens_and_spaces_after_punctuation() {
+        let model = ScriptModel::from_tsv("e5\t900\t10\t0\nbeh4\t0\t0\t1\n").unwrap();
+        let lam = |text| {
+            let mut analysis = convert(&index(), text);
+            choose_scripts(&mut analysis, &model);
+            analysis.text()
+        };
+        assert_eq!(lam("xyz-qqq"), "xyz-qqq");
+        assert_eq!(lam("e--beh"), "ê--beh");
+        assert_eq!(lam("e, beh"), "ê, beh");
+        assert_eq!(lam("gua, beh"), "我, beh");
+        assert_eq!(lam("e，beh"), "ê，beh");
     }
 
     #[test]

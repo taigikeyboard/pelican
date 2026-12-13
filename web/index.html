@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Taigi Segmenter</title>
-  <meta name="description" content="Type Taiwanese Hokkien in romanization — TL or POJ, tones and spaces optional — and get it segmented into words and written in Hanji, entirely in the browser.">
+  <meta name="description" content="Type Taiwanese Hokkien in romanization — TL or POJ, tones and spaces optional — and get it segmented into words and written in Hàn-Lô lām — each word in Hanji or romanization, as published Han-Lo text writes it — entirely in the browser.">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="main.js"></script>
 </head>
 <body>
   <header>
     <h1>Taigi Segmenter</h1>
-    <p>Type Tâi-lô or Pe̍h-ōe-jī — tone marks, tone numbers or no tones, with or without spaces — and get it split into words and written in Hanji. Runs in your browser; text never leaves the page.</p>
+    <p>Type Tâi-lô or Pe̍h-ōe-jī — tone marks, tone numbers or no tones, with or without spaces — and get it split into words and written in Hàn-Lô lām: each word in Hanji or in romanization, the way published Han-Lo text writes it. Runs in your browser; text never leaves the page.</p>
   </header>
 
   <main>
@@ -21,13 +21,13 @@
     <p id="status" role="status">Loading dictionary…</p>
 
     <section aria-labelledby="hanji-heading">
-      <h2 id="hanji-heading">Hanji</h2>
-      <p id="hanji" class="hanji" lang="nan-Hant-TW"></p>
+      <h2 id="hanji-heading">Hàn-Lô lām</h2>
+      <p id="hanji" class="hanji" lang="nan-TW"></p>
     </section>
 
     <section aria-labelledby="words-heading">
       <h2 id="words-heading">Words</h2>
-      <div id="words" class="words" lang="nan-Hant-TW"></div>
+      <div id="words" class="words" lang="nan-TW"></div>
       <p class="note">Select a word to see every word that reads so.</p>
       <p id="candidates" class="readings" aria-live="polite"></p>
     </section>

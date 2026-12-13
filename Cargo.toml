@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/segmenter", "crates/segmenter-wasm", "crates/build-index", "crates/eval"]
+members = ["crates/segmenter", "crates/segmenter-wasm", "crates/build-index", "crates/eval", "crates/train-script"]
 
 [workspace.package]
 edition = "2024"

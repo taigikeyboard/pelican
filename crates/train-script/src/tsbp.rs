@@ -1,0 +1,249 @@
+//! 台文通訊BONG報 articles → sequences of words, each with its reading keys and
+//! the script the author wrote it in.
+//!
+//! Both scripts are cut into words by the same dictionary the converter
+//! uses: a romanized stretch goes through `segmenter::convert` (so `khì--ah`
+//! becomes 去 + `ah`, as typing it would), a Hanji run through the Hanji
+//! lattice. Every key is therefore a reading the converter can produce.
+
+use segmenter::{
+    Index, TokenKind, convert, is_attached_mark, is_han, is_hyphen, is_roman_letter, parse_reading,
+    reading_key,
+};
+
+use crate::hanji::HanjiReader;
+
+/// Where the donation footer starts; the text after it is not the article.
+const FOOTER: &str = "歡迎捐款贊助";
+
+/// One word of an article, or a break in the word sequence (punctuation, a
+/// URL, an all-capitals or foreign word, text no dictionary word covers).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    /// A word and the readings it may have, with their shares (one reading
+    /// with share 1 for a romanized word).
+    Word {
+        readings: Vec<(String, f64)>,
+        romanized: bool,
+    },
+    Break,
+}
+
+/// One article: its id and its JSONL `text`.
+pub struct Article {
+    pub id: String,
+    pub text: String,
+}
+
+/// Reads `tsbp.jsonl`: one JSON object per line with `id` and `text`.
+pub fn parse(jsonl: &str) -> Result<Vec<Article>, String> {
+    jsonl
+        .lines()
+        .filter(|l| !l.is_empty())
+        .enumerate()
+        .map(|(number, line)| {
+            let value: serde_json::Value =
+                serde_json::from_str(line).map_err(|e| format!("line {}: {e}", number + 1))?;
+            let field = |name: &str| {
+                value[name]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("line {}: no `{name}`", number + 1))
+            };
+            Ok(Article {
+                id: field("id")?,
+                text: field("text")?,
+            })
+        })
+        .collect()
+}
+
+/// The article's words in order, with breaks where the sequence is cut.
+pub fn items(text: &str, index: &Index, reader: &HanjiReader) -> Vec<Item> {
+    let text = text.split(FOOTER).next().unwrap_or("");
+    let chars: Vec<char> = text.chars().collect();
+    let mut items = Vec::new();
+    // Romanized words waiting to be read together, joined by spaces.
+    let mut roman = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if is_roman_letter(c) && !is_attached_mark(c) {
+            let mut end = roman_word_end(&chars, i);
+            let word: String = chars[i..end].iter().collect();
+            // A URL or an e-mail address runs on past the letters: skip its
+            // ASCII to the next space or non-ASCII character.
+            let url = matches!(chars.get(end), Some(':' | '.' | '/' | '@'))
+                && chars
+                    .get(end + 1)
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '/');
+            if url {
+                end = run_end(&chars, end, |c| c.is_ascii() && !c.is_whitespace());
+            }
+            // All capitals (`BONG`, `FB`) is a name or an acronym, not Taigi.
+            let capitals = word.chars().filter(|c| c.is_alphabetic()).count() > 1
+                && !word.chars().any(char::is_lowercase);
+            if url || capitals {
+                flush_roman(&mut roman, index, &mut items);
+                push_break(&mut items);
+            } else {
+                if !roman.is_empty() {
+                    roman.push(' ');
+                }
+                roman.push_str(&word);
+            }
+            i = end;
+        } else if c.is_whitespace() {
+            i += 1;
+        } else {
+            flush_roman(&mut roman, index, &mut items);
+            if is_han(c) {
+                let end = run_end(&chars, i, |c| is_han(c) || is_attached_mark(c));
+                let run: Vec<char> = chars[i..end]
+                    .iter()
+                    .copied()
+                    .filter(|&c| is_han(c))
+                    .collect();
+                for word in reader.read(&run) {
+                    let readings: Vec<(String, f64)> = word
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(tl, share)| {
+                            parse_reading(tl).map(|s| (reading_key(&s), *share))
+                        })
+                        .collect();
+                    if readings.is_empty() {
+                        push_break(&mut items);
+                    } else {
+                        items.push(Item::Word {
+                            readings,
+                            romanized: false,
+                        });
+                    }
+                }
+                i = end;
+            } else {
+                push_break(&mut items);
+                i += 1;
+            }
+        }
+    }
+    flush_roman(&mut roman, index, &mut items);
+    items
+}
+
+/// Reads the pending romanized words as the converter would and appends
+/// them; text no dictionary word covers becomes a break.
+fn flush_roman(roman: &mut String, index: &Index, items: &mut Vec<Item>) {
+    if roman.is_empty() {
+        return;
+    }
+    for token in convert(index, roman).tokens {
+        match token.kind {
+            TokenKind::Space => {}
+            TokenKind::Word => {
+                let key = token
+                    .candidates
+                    .first()
+                    .and_then(|c| parse_reading(&c.tl))
+                    .map(|s| reading_key(&s));
+                match key {
+                    Some(key) => items.push(Item::Word {
+                        readings: vec![(key, 1.0)],
+                        romanized: true,
+                    }),
+                    None => push_break(items),
+                }
+            }
+            TokenKind::Roman | TokenKind::Other => push_break(items),
+        }
+    }
+    roman.clear();
+}
+
+fn push_break(items: &mut Vec<Item>) {
+    if !matches!(items.last(), Some(Item::Break)) {
+        items.push(Item::Break);
+    }
+}
+
+fn run_end(chars: &[char], start: usize, class: impl Fn(char) -> bool) -> usize {
+    start + chars[start..].iter().take_while(|&&c| class(c)).count()
+}
+
+/// End of a romanized word: letters and marks, joined by hyphens (`--` for
+/// the neutral tone) when a letter follows.
+fn roman_word_end(chars: &[char], start: usize) -> usize {
+    let mut end = run_end(chars, start, is_roman_letter);
+    loop {
+        let after = run_end(chars, end, is_hyphen);
+        if after > end
+            && chars
+                .get(after)
+                .is_some_and(|&c| is_roman_letter(c) && !is_attached_mark(c))
+        {
+            end = run_end(chars, after, is_roman_letter);
+        } else {
+            return end;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INDEX: &str = "我\tguá\t100\n電影\ttiān-iánn\t50\n愛\tài\t30\n去\tkhì\t30\n\
+                         啊\tah\t20\n摸\tbong\t5\n毋過\tm̄-koh\t10\n";
+
+    fn index() -> Index {
+        Index::from_tsv(INDEX).unwrap()
+    }
+
+    fn reader() -> HanjiReader {
+        HanjiReader::from_index_tsv(INDEX)
+    }
+
+    fn word(key: &str, romanized: bool) -> Item {
+        Item::Word {
+            readings: vec![(key.to_owned(), 1.0)],
+            romanized,
+        }
+    }
+
+    #[test]
+    fn both_scripts_are_cut_by_the_dictionary() {
+        assert_eq!(
+            items("我ài看電影，m̄-koh guá khì--ah", &index(), &reader()),
+            [
+                word("gua2", false),
+                word("ai3", true),
+                Item::Break, // 看 is not in this dictionary
+                word("tian7-iann2", false),
+                Item::Break,
+                word("m7-koh4", true),
+                word("gua2", true),
+                word("khi3", true), // `khì--ah` reads as two words
+                word("ah4", true),
+            ]
+        );
+    }
+
+    #[test]
+    fn capitals_urls_footer_and_foreign_words_break_the_sequence() {
+        assert_eq!(
+            items(
+                "guá BONG https://x.org我 happy 我歡迎捐款贊助 guá",
+                &index(),
+                &reader()
+            ),
+            [
+                word("gua2", true),
+                Item::Break,
+                word("gua2", false), // the URL skip stops at 我
+                Item::Break,         // `happy` is no dictionary reading
+                word("gua2", false),
+            ]
+        );
+    }
+}
