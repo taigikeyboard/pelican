@@ -122,5 +122,5 @@ and is not stored in this repository. It merges several sources, each under its
 own terms (CC BY-ND 3.0 TW, CC BY-NC-SA 3.0 TW, CC BY-SA 4.0, CC BY 4.0, CC0
 and others). The build copies taigikeyboard's
 [`dictionary/LICENSE`](https://github.com/taigikeyboard/taigikeyboard/blob/main/dictionary/LICENSE),
-from the same commit as the data, to `DATA-LICENSE.md` on the deployed page,
-and the page footer links it.
+from the same commit as the data, to `DATA-LICENSE.md` on the
+deployed page.
