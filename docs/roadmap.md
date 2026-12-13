@@ -233,8 +233,31 @@ Results 2026-12-13 (`segmenter-eval kautian | icorpus | tsbp | compare`,
   words 87.2 / 84.2 / 83.2 %, on words the author romanized 74.8 / 65.1 /
   61.8 %. Top tsbp error: 的 for 个 (ê, 742).
 - Found on the way: 台員 and 台灣 share `tâi-uân` with equal frequency (1,379)
-  in the index, and the tie goes to 台員 (員→灣 558 in tsbp, 188 in
-  iCorpus).
+  in the index, and the tie went to 台員 (員→灣 558 in tsbp, 188 in
+  iCorpus). Khiin gives every Hanji spelling of a reading that reading's
+  count, and `build-index` broke what its tie chain left by code point.
+
+Tie fix 2026-12-13:
+
+- `build-index` breaks a frequency tie, after variant / Kautian main /
+  accent regions, by the number of the nine source dictionaries that list
+  the word (台灣 3, 台員 Khiin only). 1,499 of 109,853 toneless keys change
+  their first word (親像, 應該, 一點, 國民黨). Left as is: 甲 / 鴿 / 洽 share
+  `kap` 4,927 while 佮 has 2,668, so the conjunction stays wrong either
+  way (now 鴿).
+- A romanized tsbp word takes the reading its author spelled when the
+  dictionary has it (`sionn` = sionn1) instead of the converter's first;
+  tsbp readings are drawn in key order. Both make the typed tsbp input
+  independent of index order (2 of 29,310 sentences still move: toneless
+  `liang-liang`, tied, no exact reading). `compare` leaves such pairs out
+  and refuses only above 1 % (a different dictionary or corpus).
+- Script dev (`make script`) 91.7 → 93.1 %, romanized recall 79.5 → 85.8 %:
+  the author's reading makes train and dev keys agree; the tie fix does
+  not move it.
+- Paired, same corpus code, tie fix only (written / toneless /
+  continuous): Kautian fixes 19 / 17 / 14, breaks 2 / 2 / 0; iCorpus 70 /
+  37 / 32 against 8 / 5 / 4; tsbp Han-Lo 324 / 216 / 202 against 14 / 35 /
+  31; every p < 1e-3, breaks ÷ fixes ≤ 0.17.
 
 #### 6. Spike: inference cost in the browser
 

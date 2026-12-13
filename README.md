@@ -130,18 +130,18 @@ Current dev scores (v1 dictionary unigram + 4a script counts):
 
 | Set | Input | hanji characters | sentences exact | word-boundary F1 |
 |---|---|---|---|---|
-| Kautian (6,159 sentences) | written | 86.9% | 20.1% | 90.4% |
-| | toneless | 75.4% | 7.0% | 88.0% |
-| | continuous | 71.6% | 5.3% | 85.7% |
-| iCorpus (6,614 lines) | written | 85.3% | 24.9% | 76.5% |
-| | toneless | 69.4% | 7.2% | 73.6% |
-| | continuous | 66.2% | 6.4% | 71.6% |
-| tsbp (29,310 sentences) | written | 83.9% | 49.9% (Han-Lo 45.4%) | 95.4% |
-| | toneless | 68.4% | 30.7% (Han-Lo 29.5%) | 90.8% |
-| | continuous | 65.8% | 29.5% (Han-Lo 28.7%) | 88.1% |
+| Kautian (6,159 sentences) | written | 87.0% | 20.4% | 90.4% |
+| | toneless | 75.6% | 7.2% | 88.0% |
+| | continuous | 71.8% | 5.5% | 85.7% |
+| iCorpus (6,614 lines) | written | 85.8% | 25.8% | 76.5% |
+| | toneless | 70.1% | 7.7% | 73.6% |
+| | continuous | 66.9% | 6.8% | 71.6% |
+| tsbp (29,310 sentences) | written | 84.3% | 51.0% (Han-Lo 47.6%) | 95.2% |
+| | toneless | 69.0% | 31.5% (Han-Lo 29.9%) | 90.8% |
+| | continuous | 66.5% | 30.2% (Han-Lo 29.0%) | 88.1% |
 
-tsbp script, written input: all words 87.2%, romanized by the author 74.8%,
-Hanji with one reading 96.8%. iCorpus segments more coarsely than the
+tsbp script, written input: all words 88.0%, romanized by the author 79.2%,
+Hanji with one reading 96.7%. iCorpus segments more coarsely than the
 dictionary (觀察員 one word there), hence its low boundary precision (62.7%,
 recall 98.1%); no dev line is shared with a Kautian sentence.
 
@@ -167,7 +167,7 @@ Current dev score (200 articles, 132,688 words):
 |---|---|---|---|
 | all Hanji | 71.8% | — | 0.0% |
 | LKK list only | 87.5% | 80.9% | 73.0% |
-| tsbp counts + LKK prior | 91.7% | 89.9% | 79.5% |
+| tsbp counts + LKK prior | 93.1% | 89.5% | 85.8% |
 
 ## Data and licences
 

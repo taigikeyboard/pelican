@@ -45,6 +45,10 @@ fn build(input: &str, output: &str) -> Result<(usize, usize), Box<dyn Error>> {
     let (hanzi_at, tl_at, frequency_at) = (column("hanzi")?, column("tl")?, column("frequency")?);
     let (main_at, accent_at) = (column("kautian_main")?, column("kautian_accent_mask")?);
     let variant_at = column("is_variant")?;
+    let source_at = SOURCES
+        .iter()
+        .map(|name| column(name))
+        .collect::<Result<Vec<_>, _>>()?;
 
     let mut rows = Vec::new();
     let mut dropped = 0;
@@ -73,21 +77,28 @@ fn build(input: &str, output: &str) -> Result<(usize, usize), Box<dyn Error>> {
             variant: &record[variant_at] == "True",
             kautian_main: &record[main_at] == "True",
             accent_regions: number(accent_at, "kautian_accent_mask")?.count_ones(),
+            sources: source_at
+                .iter()
+                .filter(|&&at| &record[at] == "True")
+                .count(),
         });
     }
     // Words that read alike often share a frequency: a variant Hanji inherits
     // its standard form's count (擱 / 閣 koh, 吃 / 食 tsia̍h), and Kautian's
     // regional accent variants inherit the base reading's (序細 sī-sè /
-    // sī-suè / sī-serè). The converter breaks frequency ties by file order,
-    // so order the file: frequency, then the standard Hanji before a
-    // variant, then Kautian's main reading, then the reading spoken in more
-    // accent regions; Hanji and TL last, for a stable file.
+    // sī-suè / sī-serè), and Khiin gives every Hanji spelling of a reading
+    // that reading's count (台員 / 台灣 tâi-uân). The converter breaks
+    // frequency ties by file order, so order the file: frequency, then the
+    // standard Hanji before a variant, then Kautian's main reading, then the
+    // reading spoken in more accent regions, then the word more dictionaries
+    // list; Hanji and TL last, for a stable file.
     rows.sort_by(|a, b| {
         (
             b.frequency,
             a.variant,
             b.kautian_main,
             b.accent_regions,
+            b.sources,
             a.hanzi.as_str(),
             a.tl.as_str(),
         )
@@ -96,6 +107,7 @@ fn build(input: &str, output: &str) -> Result<(usize, usize), Box<dyn Error>> {
                 b.variant,
                 a.kautian_main,
                 a.accent_regions,
+                a.sources,
                 b.hanzi.as_str(),
                 b.tl.as_str(),
             ))
@@ -116,4 +128,14 @@ struct Row {
     variant: bool,
     kautian_main: bool,
     accent_regions: u32,
+    /// How many of `SOURCES` list the word.
+    sources: usize,
 }
+
+/// The dictionaries merged into dictionary.csv, one True / False column
+/// each. Left out: Khiin (anonymous counts, flagged only on words no
+/// dictionary lists), `dev` (developer supplement) and `lkk` (the LKK
+/// Han-Lo word-choice list, a style guide rather than a dictionary).
+const SOURCES: [&str; 9] = [
+    "kautian", "taigitv", "itaigi", "sitbut", "taihoa", "taijit", "kungge", "stti", "khpoo",
+];
