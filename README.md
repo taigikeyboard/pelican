@@ -1,4 +1,4 @@
-# 台語漢羅合用轉換器 (Taigi Segmenter)
+# 台語羅馬字斷詞、漢羅合用轉換器 (Taigi Segmenter)
 
 Type Taiwanese Hokkien (Taigi) in romanization and get it split into words
 and written in Hàn-Lô lām — each word in Hanji or in romanization, the way
