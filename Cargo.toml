@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/segmenter", "crates/segmenter-wasm", "crates/build-index", "crates/eval", "crates/train-script"]
+members = ["crates/segmenter", "crates/segmenter-wasm", "crates/tinylm", "crates/tinylm-wasm", "crates/build-index", "crates/eval", "crates/train-script"]
 
 [workspace.package]
 edition = "2024"
@@ -19,3 +19,12 @@ serde_json = "1"
 opt-level = "s"
 lto = true
 codegen-units = 1
+
+# tinylm needs opt-level 3: its auto-vectorized loops (dot, layer norm, the
+# scalar SIMD fallback) stay scalar at "s". The dev override keeps the
+# parity test in `cargo test` fast, also on CI's x86 fallback path.
+[profile.release.package.tinylm]
+opt-level = 3
+
+[profile.dev.package.tinylm]
+opt-level = 3

@@ -21,7 +21,7 @@ reference for the TaigiKeyboard engine, which keeps its own implementation
 | 3 | Converter v1: input normalization (TL / POJ, marks / digits / none), syllabification of spaceless input, reading-keyed word lattice, unigram Viterbi; page switched to the new direction | Done |
 | 4 | Hàn-Lô lām: per-word script choice trained on tsbp — 4a script prior (`4d290dd`); 4b context table superseded by phases 5–10. 4a stays as the script cost inside the lattice | 4a Done |
 | 5 | End-to-end evaluation: iCorpus split with exact readings (word choice) and tsbp with share-sampled readings (word + script); paired fixes / breaks test | Pending |
-| 6 | Spike: stock 會意 forward pass in Rust → wasm (SIMD128), timed in desktop and phone browsers; sets the time budget, go / no-go for phases 7–10 | Pending |
+| 6 | Spike: stock 會意 forward pass in Rust → wasm (SIMD128), timed in desktop and phone browsers; sets the time budget, go / no-go for phases 7–10 | Desktop done; phone pending |
 | 7 | Word-level lattice: nodes are (span, hanzi, tl, script); k-best / beam over them, candidates deduplicated by output text, chunks of ≤ 64 tokens; oracle rate by sentence length | Pending |
 | 8 | Neural re-ranker training: 會意 continued on Taigi Han-Lo text, vocabulary extended with toned romanized syllables; full fine-tune vs LoRA vs a from-scratch small model | Pending |
 | 9 | Rust inference in `segmenter` (int8), parity with PyTorch on the int8 export, fusion tuned on dev, ship gate on dev then holdout | Pending |
@@ -209,6 +209,44 @@ Small-data methods, and why:
   desktop and a phone browser, with shared prefixes reused (KV cache).
 - Output: a time budget per sentence, the N it allows, Web Worker and
   per-sentence cache design. Phases 7–10 go ahead only if it fits.
+
+Results 2026-12-13 (`crates/tinylm`, `crates/tinylm-wasm`, page
+`/bench/`):
+
+- Forward pass: int8 weights kept in memory (31 MB), repacked into
+  16-column panels; the per-row scale is folded into the activations, so the
+  inner loop widens int8 → f32 and multiplies; explicit wasm SIMD128 / NEON
+  (the vectorizer left the generic loop scalar: 3.7× slower). The shared
+  context runs once, its keys and values are reused by every candidate, and
+  all candidates go through each matrix in one batch.
+- Parity with BopoMola's numpy reference (float64, `scripts/
+  tinylm_reference.py`, 29 candidates in `crates/tinylm/tests/parity.json`):
+  max |ΔLL| 8.2 × 10⁻⁶ native, 5.6 × 10⁻⁶ in wasm (log10), against
+  BopoMola's 10⁻⁴ tolerance.
+- Speed is linear in tokens run (1 + context + N × (tokens − 1)): ≈ 630–650
+  forward tokens/s in wasm on an Apple
+  Silicon desktop (Chrome 156; same as native NEON), ≈ 600 in Safari's
+  JavaScriptCore (iOS simulator on the same Mac, so engine only, not phone
+  CPU). Model fetch + parse ≈ 70–90 ms from localhost.
+
+  | Context + N × tokens | Chrome desktop | Safari (sim) min |
+  |---|---|---|
+  | 0 + 8 × 20 | 247 ms | 255 ms |
+  | 0 + 8 × 63 | 788 ms | 930 ms |
+  | 0 + 16 × 63 | 1,589 ms | 1,795 ms |
+  | 31 + 8 × 32 | 444 ms | 604 ms |
+  | 47 + 16 × 16 | 462 ms | 495 ms |
+
+- Kautian dev sentences: median 15 Han characters, p90 28, p99 57; a chunk of
+  ≤ 64 tokens covers p99.
+- Phone: pending (the deployed `/bench/` page on a real iPhone and Android
+  phone).
+- Headroom not taken in the spike: separate multiply and add (wasm SIMD128
+  has no fused multiply-add; relaxed SIMD has one, browser support not
+  checked); an
+  int16 dot-product kernel (≈ 2–4× fewer instructions per weight, but it
+  quantizes activations and so loosens parity); a candidate trie so k-best
+  paths that share a prefix score it once.
 
 #### 7. Word-level lattice and candidates
 

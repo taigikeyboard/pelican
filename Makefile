@@ -4,6 +4,7 @@
 #   dist/index.tsv.gz                    — dictionary index
 #   dist/script.tsv.gz                   — Hàn-Lô lām script counts (tsbp)
 #   dist/DATA-LICENSE.md                 — the dictionary sources' licences
+#   dist/bench/                          — phase 6 spike: 會意 in wasm (SIMD128)
 #
 # Unset DICT_CSV: every `make index` downloads dictionary.csv and its licence
 # from one commit of taigikeyboard main (scripts/fetch-dictionary.sh).
@@ -56,9 +57,9 @@ EXAMPLES := $(EXAMPLES_CACHE)
 EVAL_DEPS := $(EXAMPLES_CACHE)
 endif
 
-.PHONY: build index script fetch-dictionary eval wasm page serve test lint check-wasm-bindgen clean
+.PHONY: build index script fetch-dictionary eval wasm page bench huiyi serve test lint check-wasm-bindgen clean
 
-build: index script wasm page
+build: index script wasm page bench
 
 fetch-dictionary:
 	scripts/fetch-dictionary.sh build/dict
@@ -120,7 +121,7 @@ page: $(TSC) wasm
 serve: build
 	python3 -m http.server --directory dist $(PORT)
 
-test:
+test: huiyi
 	cargo test --workspace
 
 lint: $(TSC) wasm
@@ -130,3 +131,29 @@ lint: $(TSC) wasm
 
 clean:
 	rm -rf build dist
+
+# 會意 SJ-SR-10-31M (BopoMola release sj-sr-10-31m, CC BY-SA 4.0): the stock
+# model of the neural phases (docs/roadmap.md). Not committed; downloaded
+# once and checked against its SHA-256.
+HUIYI := build/huiyi/tinylm.sjtl
+HUIYI_URL := https://github.com/Nanako0129/BopoMola/releases/download/sj-sr-10-31m/tinylm.sjtl
+HUIYI_SHA256 := ee109fb284cbd5fea8db825752fec5b8a08deb6541d772dc682091e2c99c70d4
+
+huiyi: $(HUIYI)
+
+$(HUIYI):
+	mkdir -p $(dir $@)
+	curl -fsSL --retry 3 -o $@.part $(HUIYI_URL)
+	echo "$(HUIYI_SHA256)  $@.part" | shasum -a 256 -c -
+	mv $@.part $@
+
+# Phase 6 spike page (dist/bench/): SIMD128 and its own target directory, so
+# the main page's wasm keeps running in browsers without SIMD.
+BENCH_WASM := target/simd/wasm32-unknown-unknown/release/tinylm_wasm.wasm
+
+bench: check-wasm-bindgen $(HUIYI)
+	RUSTFLAGS="-C target-feature=+simd128" cargo build --release --target wasm32-unknown-unknown --target-dir target/simd -p tinylm-wasm
+	wasm-bindgen --target web --out-dir build/bench-pkg $(BENCH_WASM)
+	mkdir -p dist/bench/pkg
+	cp build/bench-pkg/tinylm_wasm.js build/bench-pkg/tinylm_wasm_bg.wasm dist/bench/pkg/
+	cp web/bench/index.html web/bench/bench.js web/bench/worker.js crates/tinylm/tests/parity.json $(HUIYI) dist/bench/

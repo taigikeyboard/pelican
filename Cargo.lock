@@ -167,6 +167,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinylm"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "tinylm-wasm"
+version = "0.1.0"
+dependencies = [
+ "tinylm",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
