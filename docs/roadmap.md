@@ -21,7 +21,7 @@ reference for the TaigiKeyboard engine, which keeps its own implementation
 | 3 | Converter v1: input normalization (TL / POJ, marks / digits / none), syllabification of spaceless input, reading-keyed word lattice, unigram Viterbi; page switched to the new direction | Done |
 | 4 | Hàn-Lô lām: per-word script choice trained on tsbp — 4a script prior (`4d290dd`); 4b context table superseded by phases 5–10. 4a stays as the script cost inside the lattice | 4a Done |
 | 5 | End-to-end evaluation: iCorpus split with exact readings (word choice) and tsbp with share-sampled readings (word + script); paired fixes / breaks test | Pending |
-| 6 | Spike: stock 會意 forward pass in Rust → wasm (SIMD128), timed in desktop and phone browsers; sets the time budget, go / no-go for phases 7–10 | Desktop done; phone pending |
+| 6 | Spike: stock 會意 forward pass in Rust → wasm (SIMD128), timed in desktop and phone browsers; sets the time budget, go / no-go for phases 7–10 | Done: fits on desktop, phases 7–10 go |
 | 7 | Word-level lattice: nodes are (span, hanzi, tl, script); k-best / beam over them, candidates deduplicated by output text, chunks of ≤ 64 tokens; oracle rate by sentence length | Pending |
 | 8 | Neural re-ranker training: 會意 continued on Taigi Han-Lo text, vocabulary extended with toned romanized syllables; full fine-tune vs LoRA vs a from-scratch small model | Pending |
 | 9 | Rust inference in `segmenter` (int8), parity with PyTorch on the int8 export, fusion tuned on dev, ship gate on dev then holdout | Pending |
@@ -239,12 +239,15 @@ Results 2026-12-13 (`crates/tinylm`, `crates/tinylm-wasm`, page
 
 - Kautian dev sentences: median 15 Han characters, p90 28, p99 57; a chunk of
   ≤ 64 tokens covers p99.
-- Phone: pending (the deployed `/bench/` page on a real iPhone and Android
-  phone).
+- Phone: not a gate. USER 2026-12-13: the page is mainly for desktop; phones
+  keep working, only slower (the `/bench/` page measures any device).
+- Budget (desktop): a typical sentence, 8 candidates × 20 tokens, ≈ 0.25 s;
+  a full 64-token chunk with 8 candidates ≈ 0.8 s; both in a Web Worker after
+  the input debounce, so typing never waits. It fits: phases 7–10 go ahead,
+  N = 8 per chunk as the starting point, tuned in phase 9.
 - Headroom not taken in the spike: separate multiply and add (wasm SIMD128
   has no fused multiply-add; relaxed SIMD has one, browser support not
-  checked); an
-  int16 dot-product kernel (≈ 2–4× fewer instructions per weight, but it
+  checked); an int16 dot-product kernel (≈ 2–4× fewer instructions per weight, but it
   quantizes activations and so loosens parity); a candidate trie so k-best
   paths that share a prefix score it once.
 
