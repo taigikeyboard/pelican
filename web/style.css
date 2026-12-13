@@ -1,9 +1,23 @@
+/* TaigiKeyboard's Ming typeface (GenYoMin2 TW, OFL-1.1), the subset
+   taigikeyboard.tw/kautian-mirror already serves from this origin. CJK,
+   bopomofo and fullwidth punctuation only, as there: romanization with tone
+   marks stays in the system font. A local `make serve` has no /kautian-mirror
+   and falls through to an installed copy or the system font. */
+@font-face {
+  font-family: "GenYoMin2 TW";
+  src: local("GenYoMin2 TW R"), local("GenYoMin2TW-R"),
+    url("/kautian-mirror/fonts/genyomin2tw_r.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+3000-303F, U+3100-312F, U+31A0-31BF, U+3400-4DBF, U+4E00-9FFF,
+    U+F900-FAFF, U+FF00-FFEF, U+20000-2FFFF;
+}
+
 :root {
   color-scheme: light dark;
   --accent: #2f6f4f;
   --muted: color-mix(in srgb, currentColor 60%, transparent);
   --line: color-mix(in srgb, currentColor 18%, transparent);
-  font-family: system-ui, "Noto Sans TC", sans-serif;
+  font-family: "GenYoMin2 TW", system-ui, "Noto Sans TC", sans-serif;
   line-height: 1.5;
 }
 
