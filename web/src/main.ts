@@ -148,7 +148,7 @@ async function main(): Promise<void> {
     loadGzipText(SCRIPT_URL),
   ]);
   const converter = new Converter(indexText, scriptText);
-  status.textContent = `${converter.wordCount().toLocaleString()} words loaded.`;
+  status.hidden = true;
   render(converter);
   let timer: number | undefined;
   input.addEventListener("input", () => {

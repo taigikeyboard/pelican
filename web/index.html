@@ -11,29 +11,28 @@
 <body>
   <header>
     <h1>台語漢羅合用轉換器</h1>
-    <p>Type Tâi-lô or Pe̍h-ōe-jī — tone marks, tone numbers or no tones, with or without spaces — and get it split into words and written in Hàn-Lô lām: each word in Hanji or in romanization, the way published Han-Lo text writes it. Runs in your browser; text never leaves the page.</p>
   </header>
 
   <main>
-    <label for="input">Romanization</label>
+    <label for="input">輸入羅馬字</label>
     <textarea id="input" rows="4" spellcheck="false" lang="nan-Latn-TW">Guá beh khì tsia̍h-pn̄g. gua beh khi tai-pak tsue khang-khue. binaamethingtian</textarea>
 
-    <p id="status" role="status">Loading dictionary…</p>
+    <p id="status" role="status">詞典載入中…</p>
 
     <section aria-labelledby="hanji-heading">
-      <h2 id="hanji-heading">Hàn-Lô lām</h2>
+      <h2 id="hanji-heading">轉換結果</h2>
       <p id="hanji" class="hanji" lang="nan-TW"></p>
     </section>
 
     <section aria-labelledby="words-heading">
-      <h2 id="words-heading">Words</h2>
+      <h2 id="words-heading">語詞</h2>
       <div id="words" class="words" lang="nan-TW"></div>
       <p class="note">Select a word to see every word that reads so.</p>
       <p id="candidates" class="readings" aria-live="polite"></p>
     </section>
 
     <details id="lattice-details">
-      <summary>Lattice</summary>
+      <summary>所有斷詞方式</summary>
       <p class="note">Every dictionary word whose reading matches the typed syllables, plus syllables kept as typed. Lower cost wins; the chosen path is marked.</p>
       <div id="lattice"></div>
     </details>
