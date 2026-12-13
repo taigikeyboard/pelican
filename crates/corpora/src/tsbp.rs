@@ -13,6 +13,10 @@ use segmenter::{
 
 use crate::hanji::HanjiReader;
 
+/// Salt of the article split (`crate::split_of`): the script counts learn
+/// from train, evaluation scores dev or holdout.
+pub const SPLIT_SALT: &str = "taigi-segmenter-script-2026-12-13";
+
 /// Where the donation footer starts; the text after it is not the article.
 const FOOTER: &str = "歡迎捐款贊助";
 
@@ -20,9 +24,11 @@ const FOOTER: &str = "歡迎捐款贊助";
 /// URL, an all-capitals or foreign word, text no dictionary word covers).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
-    /// A word and the readings it may have, with their shares (one reading
-    /// with share 1 for a romanized word).
+    /// A word as written (Hanji, or the romanized text it was read from),
+    /// the readings it may have with their shares (one reading with share 1
+    /// for a romanized word), and whether the author romanized it.
     Word {
+        surface: String,
         readings: Vec<(String, f64)>,
         romanized: bool,
     },
@@ -104,7 +110,10 @@ pub fn items(text: &str, index: &Index, reader: &HanjiReader) -> Vec<Item> {
                     .copied()
                     .filter(|&c| is_han(c))
                     .collect();
-                for word in reader.read(&run) {
+                let mut at = 0;
+                for (len, word) in reader.read(&run) {
+                    let surface: String = run[at..at + len].iter().collect();
+                    at += len;
                     let readings: Vec<(String, f64)> = word
                         .into_iter()
                         .flatten()
@@ -116,6 +125,7 @@ pub fn items(text: &str, index: &Index, reader: &HanjiReader) -> Vec<Item> {
                         push_break(&mut items);
                     } else {
                         items.push(Item::Word {
+                            surface,
                             readings,
                             romanized: false,
                         });
@@ -149,6 +159,7 @@ fn flush_roman(roman: &mut String, index: &Index, items: &mut Vec<Item>) {
                     .map(|s| reading_key(&s));
                 match key {
                     Some(key) => items.push(Item::Word {
+                        surface: token.surface.clone(),
                         readings: vec![(key, 1.0)],
                         romanized: true,
                     }),
@@ -204,8 +215,9 @@ mod tests {
         HanjiReader::from_index_tsv(INDEX)
     }
 
-    fn word(key: &str, romanized: bool) -> Item {
+    fn word(surface: &str, key: &str, romanized: bool) -> Item {
         Item::Word {
+            surface: surface.to_owned(),
             readings: vec![(key.to_owned(), 1.0)],
             romanized,
         }
@@ -216,15 +228,15 @@ mod tests {
         assert_eq!(
             items("我ài看電影，m̄-koh guá khì--ah", &index(), &reader()),
             [
-                word("gua2", false),
-                word("ai3", true),
+                word("我", "gua2", false),
+                word("ài", "ai3", true),
                 Item::Break, // 看 is not in this dictionary
-                word("tian7-iann2", false),
+                word("電影", "tian7-iann2", false),
                 Item::Break,
-                word("m7-koh4", true),
-                word("gua2", true),
-                word("khi3", true), // `khì--ah` reads as two words
-                word("ah4", true),
+                word("m̄-koh", "m7-koh4", true),
+                word("guá", "gua2", true),
+                word("khì", "khi3", true), // `khì--ah` reads as two words
+                word("ah", "ah4", true),
             ]
         );
     }
@@ -238,11 +250,11 @@ mod tests {
                 &reader()
             ),
             [
-                word("gua2", true),
+                word("guá", "gua2", true),
                 Item::Break,
-                word("gua2", false), // the URL skip stops at 我
-                Item::Break,         // `happy` is no dictionary reading
-                word("gua2", false),
+                word("我", "gua2", false), // the URL skip stops at 我
+                Item::Break,               // `happy` is no dictionary reading
+                word("我", "gua2", false),
             ]
         );
     }

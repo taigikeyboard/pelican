@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/segmenter", "crates/segmenter-wasm", "crates/tinylm", "crates/tinylm-wasm", "crates/build-index", "crates/eval", "crates/train-script"]
+members = ["crates/segmenter", "crates/corpora", "crates/segmenter-wasm", "crates/tinylm", "crates/tinylm-wasm", "crates/build-index", "crates/eval", "crates/train-script"]
 
 [workspace.package]
 edition = "2024"
@@ -9,6 +9,7 @@ publish = false
 
 [workspace.dependencies]
 segmenter = { path = "crates/segmenter" }
+corpora = { path = "crates/corpora" }
 # Exact, and equal to `wasm-bindgen` in mise.toml: the CLI refuses a crate of
 # another version.
 wasm-bindgen = "=0.2.130"

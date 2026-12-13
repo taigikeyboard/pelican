@@ -1,46 +1,62 @@
-//! `segmenter-eval <index.tsv> <exampleSentences.js> <dev|holdout> <rows.tsv>`
+//! `segmenter-eval` — scores the converter end to end (roadmap phase 5).
 //!
-//! Types every example sentence of one set into the converter three ways —
-//! Kautian's Tâi-lô as written, without tones, and without tones or spaces —
-//! and compares the output with Kautian's Hanji: Han character accuracy,
-//! sentences converted exactly, and word-boundary precision / recall. Prints
-//! a summary per form and writes one row per sentence and form to
-//! <rows.tsv>.
+//! ```text
+//! segmenter-eval kautian <index.tsv> <exampleSentences.js> <dev|holdout> <rows.tsv>
+//! segmenter-eval icorpus <index.tsv> <icorpus_hanji.jsonl> <exampleSentences.js> <dev|holdout> <rows.tsv>
+//! segmenter-eval tsbp    <index.tsv> <script.tsv> <tsbp.jsonl> <dev|holdout> <rows.tsv>
+//! segmenter-eval compare <base-rows.tsv> <new-rows.tsv>
+//! ```
 //!
-//! The holdout set is for milestone checks only: tune on dev, never on
-//! holdout (README § Evaluation).
+//! - `kautian`: Kautian example sentences, Tâi-lô in, Hanji expected.
+//! - `icorpus`: iCorpus news lines typed with their word-aligned Tâi-lô, so
+//!   the readings are the author's: word choice alone.
+//! - `tsbp`: tsbp Han-Lo articles, each Hanji word typed with a reading drawn
+//!   by its frequency share (fixed seed): word choice and script choice.
+//! - `compare`: two runs' rows, paired by form and id — fixes, breaks, exact
+//!   McNemar p and breaks ÷ fixes on sentence exact match.
+//!
+//! Every set is typed three ways (as written, toneless, continuous); each
+//! run prints a summary per form and writes one row per sentence and form.
+//! Holdout is for milestone checks only: tune on dev, never on holdout.
 
+mod compare;
 mod corpus;
+mod icorpus;
+mod kautian;
+mod report;
 mod score;
+mod tsbp;
 
-use std::collections::HashMap;
 use std::error::Error;
-use std::fs::File;
-use std::io::{BufWriter, Write};
 use std::process::ExitCode;
 
-use corpus::Set;
-use score::Form;
+use corpora::Split;
 
-const TOP_SUBSTITUTIONS: usize = 15;
+const USAGE: &str = "usage: segmenter-eval kautian <index.tsv> <exampleSentences.js> <dev|holdout> <rows.tsv>
+       segmenter-eval icorpus <index.tsv> <icorpus_hanji.jsonl> <exampleSentences.js> <dev|holdout> <rows.tsv>
+       segmenter-eval tsbp <index.tsv> <script.tsv> <tsbp.jsonl> <dev|holdout> <rows.tsv>
+       segmenter-eval compare <base-rows.tsv> <new-rows.tsv>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [index, examples, set, rows] = args.as_slice() else {
-        eprintln!(
-            "usage: segmenter-eval <index.tsv> <exampleSentences.js> <dev|holdout> <rows.tsv>"
-        );
-        return ExitCode::from(2);
-    };
-    let set = match set.as_str() {
-        "dev" => Set::Dev,
-        "holdout" => Set::Holdout,
-        other => {
-            eprintln!("segmenter-eval: set must be dev or holdout, not {other}");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result: Result<(), Box<dyn Error>> = match args.as_slice() {
+        ["kautian", index, examples, set, rows] => {
+            scored(set).and_then(|set| kautian::run(index, examples, set, rows))
+        }
+        ["icorpus", index, icorpus, examples, set, rows] => {
+            scored(set).and_then(|set| icorpus::run(index, icorpus, examples, set, rows))
+        }
+        ["tsbp", index, script, tsbp, set, rows] => {
+            scored(set).and_then(|set| tsbp::run(index, script, tsbp, set, rows))
+        }
+        ["compare", base, new] => compare::run(base, new),
+        _ => {
+            eprintln!("{USAGE}");
             return ExitCode::from(2);
         }
     };
-    match run(index, examples, set, rows) {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("segmenter-eval: {error}");
@@ -49,103 +65,6 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(index: &str, examples: &str, set: Set, rows: &str) -> Result<(), Box<dyn Error>> {
-    let index = segmenter::Index::from_tsv(&std::fs::read_to_string(index)?)?;
-    let examples = corpus::parse(&std::fs::read_to_string(examples)?)?;
-    let examples: Vec<_> = examples
-        .into_iter()
-        .filter(|e| corpus::set_of(e.headword) == set)
-        .collect();
-
-    let mut out = BufWriter::new(File::create(rows)?);
-    writeln!(
-        out,
-        "form\theadword\tgold\tinput\toutput\thanji_errors\tboundaries_exact"
-    )?;
-    println!("sentences  {}", examples.len());
-    for form in Form::ALL {
-        let mut total = Totals::default();
-        for example in &examples {
-            let input = form.input(&example.tailo);
-            let analysis = segmenter::convert(&index, &input);
-            let sentence = score::score(&example.hanji, &example.tailo, &analysis);
-            writeln!(
-                out,
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                form.name(),
-                example.headword,
-                example.hanji,
-                input,
-                analysis.text(),
-                sentence.counts.hanji_errors,
-                sentence.boundaries_exact()
-            )?;
-            total.add(sentence);
-        }
-        total.print(form, examples.len());
-    }
-    out.flush()?;
-    Ok(())
-}
-
-#[derive(Default)]
-struct Totals {
-    hanji_exact: usize,
-    boundaries_exact: usize,
-    counts: score::Counts,
-    substitutions: HashMap<(char, char), usize>,
-}
-
-impl Totals {
-    fn add(&mut self, sentence: score::Sentence) {
-        self.hanji_exact += usize::from(sentence.hanji_exact());
-        self.boundaries_exact += usize::from(sentence.boundaries_exact());
-        self.counts += sentence.counts;
-        for pair in sentence.substitutions {
-            *self.substitutions.entry(pair).or_default() += 1;
-        }
-    }
-
-    fn print(&self, form: Form, sentences: usize) {
-        let percent = |n: usize, d: usize| {
-            if d == 0 {
-                0.0
-            } else {
-                100.0 * n as f64 / d as f64
-            }
-        };
-        let c = &self.counts;
-        let both = c.boundaries_both;
-        let precision = percent(both, both + c.boundaries_extra);
-        let recall = percent(both, both + c.boundaries_missed);
-        let f1 = if precision + recall == 0.0 {
-            0.0
-        } else {
-            2.0 * precision * recall / (precision + recall)
-        };
-        println!("\n[{}]", form.name());
-        println!(
-            "hanji characters     {:.1}% ({} errors / {})",
-            100.0 - percent(c.hanji_errors, c.hanji),
-            c.hanji_errors,
-            c.hanji
-        );
-        println!(
-            "sentences exact      {:.1}%",
-            percent(self.hanji_exact, sentences)
-        );
-        println!("word boundaries      P {precision:.1}%  R {recall:.1}%  F1 {f1:.1}%");
-        println!(
-            "sentence boundaries  {:.1}%",
-            percent(self.boundaries_exact, sentences)
-        );
-        let mut substitutions: Vec<_> = self.substitutions.iter().collect();
-        substitutions.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
-        let top: Vec<String> = substitutions
-            .into_iter()
-            .take(TOP_SUBSTITUTIONS)
-            .map(|((output, gold), count)| format!("{output}→{gold} {count}"))
-            .collect();
-        println!("top substitutions    {}", top.join("  "));
-    }
+fn scored(set: &str) -> Result<Split, Box<dyn Error>> {
+    Split::parse_scored(set).ok_or_else(|| format!("set must be dev or holdout, not {set}").into())
 }

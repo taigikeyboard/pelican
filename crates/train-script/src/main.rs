@@ -11,38 +11,14 @@
 //! Articles are split by id: 70 % train, 10 % dev, 20 % holdout. Tune on dev;
 //! holdout is for milestone checks.
 
-mod hanji;
-mod tsbp;
-
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt::Write as _;
 use std::process::ExitCode;
 
+use corpora::tsbp::{self, Item};
+use corpora::{Split, hanji};
 use segmenter::{ScriptModel, parse_reading, reading_key};
-use tsbp::Item;
-
-const SPLIT_SALT: &str = "taigi-segmenter-script-2026-12-13";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Split {
-    Train,
-    Dev,
-    Holdout,
-}
-
-fn split_of(id: &str) -> Split {
-    // FNV-1a: stable across platforms and Rust versions.
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in format!("{SPLIT_SALT}:{id}").bytes() {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-    }
-    match hash % 10 {
-        0 | 1 => Split::Holdout,
-        2 => Split::Dev,
-        _ => Split::Train,
-    }
-}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -52,13 +28,9 @@ fn main() -> ExitCode {
         );
         return ExitCode::from(2);
     };
-    let set = match set.as_str() {
-        "dev" => Split::Dev,
-        "holdout" => Split::Holdout,
-        other => {
-            eprintln!("train-script: set must be dev or holdout, not {other}");
-            return ExitCode::from(2);
-        }
+    let Some(set) = Split::parse_scored(set) else {
+        eprintln!("train-script: set must be dev or holdout, not {set}");
+        return ExitCode::from(2);
     };
     match run(index, dictionary, tsbp, output, set) {
         Ok(()) => ExitCode::SUCCESS,
@@ -87,12 +59,13 @@ fn run(
     let mut counts: HashMap<String, (f64, f64)> = HashMap::new();
     let mut scored: Vec<Vec<Item>> = Vec::new();
     for article in &articles {
-        let split = split_of(&article.id);
+        let split = corpora::split_of(tsbp::SPLIT_SALT, &article.id);
         if split == Split::Train {
             for item in tsbp::items(&article.text, &index, &reader) {
                 if let Item::Word {
                     readings,
                     romanized,
+                    ..
                 } = item
                 {
                     for (key, share) in readings {
@@ -148,12 +121,13 @@ fn run(
             Item::Word {
                 readings,
                 romanized,
+                ..
             } => Some((readings.as_slice(), *romanized)),
             Item::Break => None,
         })
         .collect();
-    let set_name = if set == Split::Dev { "dev" } else { "holdout" };
-    println!("{set_name} articles  {}", scored.len());
+
+    println!("{} articles  {}", set.name(), scored.len());
     println!("words          {}", words.len());
     report("all Hanji", &words, |_| false);
     report("LKK list", &words, |key| lkk_only.romanize(key));

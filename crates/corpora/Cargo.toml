@@ -1,0 +1,11 @@
+[package]
+name = "corpora"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Readers and fixed splits of the training / evaluation corpora (tsbp, iCorpus)"
+
+[dependencies]
+segmenter = { workspace = true }
+serde_json = { workspace = true }

@@ -66,9 +66,9 @@ impl HanjiReader {
         }
     }
 
-    /// The words of `run` (Hanji only), each with its readings; `None` for a
-    /// Hanji no dictionary word covers.
-    pub fn read(&self, run: &[char]) -> Vec<Option<&[Reading]>> {
+    /// The words of `run` (Hanji only), each as its length in characters and
+    /// its readings; readings `None` for a Hanji no dictionary word covers.
+    pub fn read(&self, run: &[char]) -> Vec<(usize, Option<&[Reading]>)> {
         let n = run.len();
         let unknown_cost = self.total.ln() + UNKNOWN_PENALTY;
         // best[i] = (cost, start of the last word, its readings)
@@ -99,7 +99,7 @@ impl HanjiReader {
         let mut end = n;
         while end > 0 {
             let (_, start, readings) = best[end];
-            words.push(readings);
+            words.push((end - start, readings));
             end = start;
         }
         words.reverse();
@@ -119,12 +119,13 @@ mod tests {
         let chars: Vec<char> = "食飯會龘".chars().collect();
         let words = reader.read(&chars);
         assert_eq!(words.len(), 3);
-        assert_eq!(words[0].unwrap(), [("tsia̍h-pn̄g".to_owned(), 1.0)]);
+        assert_eq!(words[0].0, 2);
+        assert_eq!(words[0].1.unwrap(), [("tsia̍h-pn̄g".to_owned(), 1.0)]);
         // trace: 會 huē 7, ē 1 → shares (7+1)/(8+2) = 0.8 and 2/10 = 0.2.
         assert_eq!(
-            words[1].unwrap(),
+            words[1].1.unwrap(),
             [("huē".to_owned(), 0.8), ("ē".to_owned(), 0.2)]
         );
-        assert_eq!(words[2], None);
+        assert_eq!(words[2], (1, None));
     }
 }

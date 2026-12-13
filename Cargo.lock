@@ -23,6 +23,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "corpora"
+version = "0.1.0"
+dependencies = [
+ "segmenter",
+ "serde_json",
+]
+
+[[package]]
 name = "csv"
 version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -47,6 +55,7 @@ dependencies = [
 name = "eval"
 version = "0.1.0"
 dependencies = [
+ "corpora",
  "segmenter",
  "serde_json",
  "unicode-normalization",
@@ -191,9 +200,9 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 name = "train-script"
 version = "0.1.0"
 dependencies = [
+ "corpora",
  "csv",
  "segmenter",
- "serde_json",
 ]
 
 [[package]]

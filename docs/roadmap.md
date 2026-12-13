@@ -20,7 +20,7 @@ reference for the TaigiKeyboard engine, which keeps its own implementation
 | 2 | Evaluation for romanization → Hanji: Kautian Tâi-lô in (toned and toneless), Kautian Hanji expected | Done |
 | 3 | Converter v1: input normalization (TL / POJ, marks / digits / none), syllabification of spaceless input, reading-keyed word lattice, unigram Viterbi; page switched to the new direction | Done |
 | 4 | Hàn-Lô lām: per-word script choice trained on tsbp — 4a script prior (`4d290dd`); 4b context table superseded by phases 5–10. 4a stays as the script cost inside the lattice | 4a Done |
-| 5 | End-to-end evaluation: iCorpus split with exact readings (word choice) and tsbp with share-sampled readings (word + script); paired fixes / breaks test | Pending |
+| 5 | End-to-end evaluation: iCorpus split with exact readings (word choice) and tsbp with share-sampled readings (word + script); paired fixes / breaks test | Done |
 | 6 | Spike: stock 會意 forward pass in Rust → wasm (SIMD128), timed in desktop and phone browsers; sets the time budget, go / no-go for phases 7–10 | Done: fits on desktop, phases 7–10 go |
 | 7 | Word-level lattice: nodes are (span, hanzi, tl, script); k-best / beam over them, candidates deduplicated by output text, chunks of ≤ 64 tokens; oracle rate by sentence length | Pending |
 | 8 | Neural re-ranker training: 會意 continued on Taigi Han-Lo text, vocabulary extended with toned romanized syllables; full fine-tune vs LoRA vs a from-scratch small model | Pending |
@@ -179,7 +179,7 @@ Small-data methods, and why:
   one `[SEP]` per romanized word (loses which word) are rejected.
 - Early stopping on dev; training sequences tokenized exactly as the
   converter reads text (romanized words through `convert`, as
-  `crates/train-script/src/tsbp.rs` does). Kautian stays evaluation-only
+  `crates/corpora/src/tsbp.rs` does). Kautian stays evaluation-only
   (CC BY-ND) and measures out-of-domain transfer.
 
 #### 5. End-to-end evaluation
@@ -196,6 +196,45 @@ Small-data methods, and why:
   comparisons paired — fixes, breaks, exact McNemar p, breaks ÷ fixes (as in
   BopoMola's release notes). Kautian is scored on the chosen words' hanzi,
   not on `text()`.
+
+Results 2026-12-13 (`segmenter-eval kautian | icorpus | tsbp | compare`,
+`make eval`, `make compare`; numbers in the README § Evaluation):
+
+- iCorpus is split by article, not by line (`crates/corpora`, 70 / 10 / 20):
+  a news article repeats its headline in the body, so a line split would put
+  copies on both sides. 17 misaligned lines (Hanji and TL word counts differ)
+  are left out; no dev line equals a Kautian sentence.
+- Gold and output words are aligned by letter offsets of the typed reading,
+  so Hanji (word choice: each token's first candidate, whatever its script)
+  and script (every token overlapping a gold word in the author's script, so
+  segmentation alone is no script error) are scored apart. Stretches of
+  words the author kept romanized carry no Hanji and are left out of the
+  Hanji score, as are iCorpus words spelled with an ideographic description
+  sequence (`⿰下昏暗`, 52 dev lines). Character accuracy over romanized
+  words (the spec above) is not measured: the script rate stands in.
+- Kautian is still scored on `text()`, which equals the chosen words' hanzi
+  while no script choice runs on it.
+- Sentence exact on Hanji counts only sentences with gold Hanji (tsbp: 3,422
+  of 29,310 are all romanized). tsbp sentences are clauses cut at every
+  break (4.5 words on average, against 10.3 for Kautian), so "sentences
+  exact" does not compare across sets.
+- tsbp word boundaries are partly circular: the gold cut comes from the same
+  index (Hanji lattice; `convert` for romanized stretches).
+- tsbp reuses `make script`'s article split and word cutting (moved to
+  `crates/corpora`; `script.tsv` byte-identical after the move), so dev never
+  trained the script counts. Sentences are the word runs between breaks.
+- `compare` pairs rows by form and id on sentence exact match (Hanji for
+  Kautian / iCorpus, Han-Lo for tsbp); a run against itself gives 0 / 0.
+- `compare` refuses pairs whose typed input differs (tsbp ids and drawn
+  readings follow the index), so a gate compares runs of one index.
+- Dev baseline (written / toneless / continuous), Hanji characters: Kautian
+  86.9 / 75.4 / 71.6 %, iCorpus 85.3 / 69.4 / 66.2 %, tsbp 83.9 / 68.4 /
+  65.8 %; tsbp Han-Lo sentences exact 45.4 / 29.5 / 28.7 %, script on all
+  words 87.2 / 84.2 / 83.2 %, on words the author romanized 74.8 / 65.1 /
+  61.8 %. Top tsbp error: 的 for 个 (ê, 742).
+- Found on the way: 台員 and 台灣 share `tâi-uân` with equal frequency (1,379)
+  in the index, and the tie goes to 台員 (員→灣 558 in tsbp, 188 in
+  iCorpus).
 
 #### 6. Spike: inference cost in the browser
 

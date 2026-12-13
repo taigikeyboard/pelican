@@ -6,6 +6,8 @@
 //! one `"key": "value",` field per line. Only `hanji`, `tailo` and `dic_url`
 //! are read; each value is decoded as a JSON string.
 
+use corpora::Split;
+
 /// One example sentence of a Kautian headword.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Example {
@@ -16,24 +18,14 @@ pub struct Example {
     pub tailo: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Set {
-    Dev,
-    Holdout,
-}
-
 /// One headword in five goes to the holdout set. The hash spreads ids that
 /// are numbered by dictionary order; the salt fixes the split for good.
-pub fn set_of(headword: u32) -> Set {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325; // FNV-1a
-    for byte in format!("taigi-segmenter-eval-2026-12-13:{headword}").bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
+pub fn set_of(headword: u32) -> Split {
+    let hash = corpora::fnv1a(&format!("taigi-segmenter-eval-2026-12-13:{headword}"));
     if hash.is_multiple_of(5) {
-        Set::Holdout
+        Split::Holdout
     } else {
-        Set::Dev
+        Split::Dev
     }
 }
 
@@ -139,7 +131,9 @@ mod tests {
 
     #[test]
     fn split_is_fixed_and_about_one_in_five() {
-        let holdout = (1..=10_000).filter(|&h| set_of(h) == Set::Holdout).count();
+        let holdout = (1..=10_000)
+            .filter(|&h| set_of(h) == Split::Holdout)
+            .count();
         assert!((1_800..2_200).contains(&holdout), "{holdout}");
         assert_eq!(set_of(1), set_of(1));
     }

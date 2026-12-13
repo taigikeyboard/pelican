@@ -11,12 +11,19 @@
 # DICT_CSV=<taigikeyboard>/dictionary/output/dictionary.csv: a local checkout;
 # its licence defaults to the checkout's dictionary/LICENSE.
 #
-# `make eval` scores the converter on Kautian example sentences (README §
-# Evaluation): EVAL_SET=dev (default) or holdout; EXAMPLES=<taigikeyboard>/
-# corpus/taigi-typing/exampleSentences.js uses a local checkout. It builds
-# the index only when build/index.tsv is missing: after changing DICT_CSV or
-# the dictionary, run `make index` first. The pinned example file is
-# downloaded once per pinned commit.
+# `make eval` scores the converter end to end (README § Evaluation, roadmap
+# phase 5) on three sets — Kautian example sentences, iCorpus news lines
+# with their word-aligned Tâi-lô (word choice), tsbp Han-Lo articles (word
+# and script choice) — and writes build/eval/<set>-<EVAL_SET>-rows.tsv:
+# EVAL_SET=dev (default) or holdout; EXAMPLES=<taigikeyboard>/corpus/
+# taigi-typing/exampleSentences.js and ICORPUS=<taigi-corpus>/data/
+# normalized/icorpus_hanji.jsonl use local checkouts. It builds the index
+# and the script counts only when build/index.tsv / build/script.tsv are
+# missing: after changing DICT_CSV or the dictionary, run `make index script`
+# first. Pinned files are downloaded once per pinned commit.
+# `make compare BASE=<dir> NEW=<dir>` pairs two runs' rows (EVAL_DIR=<dir>
+# makes `make eval` write a run elsewhere); it refuses runs that typed
+# different input, so compare runs of the same index.
 #
 # `make script` learns the Hàn-Lô lām script choice from 台文通訊BONG報
 # (tsbp) in taigikeyboard/taigi-corpus at TSBP_COMMIT, downloaded once per
@@ -57,7 +64,17 @@ EXAMPLES := $(EXAMPLES_CACHE)
 EVAL_DEPS := $(EXAMPLES_CACHE)
 endif
 
-.PHONY: build index script fetch-dictionary eval wasm page bench huiyi serve test lint check-wasm-bindgen clean
+# taigikeyboard/taigi-corpus commit that last changed icorpus_hanji.jsonl
+# (CC BY 4.0; evaluation only, never shipped).
+ICORPUS_COMMIT := 7119fcc988cb6f9f5875d43cc8dc71c89e64b74a
+ICORPUS_CACHE := build/icorpus_hanji-$(ICORPUS_COMMIT).jsonl
+
+ifndef ICORPUS
+ICORPUS := $(ICORPUS_CACHE)
+EVAL_DEPS += $(ICORPUS_CACHE)
+endif
+
+.PHONY: build index script fetch-dictionary eval compare wasm page bench huiyi serve test lint check-wasm-bindgen clean
 
 build: index script wasm page bench
 
@@ -80,9 +97,35 @@ $(TSBP_CACHE):
 build/index.tsv:
 	$(MAKE) index
 
-eval: $(EVAL_DEPS) | build/index.tsv
-	mkdir -p build/eval
-	cargo run --release -q -p eval -- build/index.tsv $(EXAMPLES) $(EVAL_SET) build/eval/$(EVAL_SET)-rows.tsv
+$(ICORPUS_CACHE):
+	mkdir -p build
+	curl -fsSL --retry 3 -o $@.part https://raw.githubusercontent.com/taigikeyboard/taigi-corpus/$(ICORPUS_COMMIT)/data/normalized/icorpus_hanji.jsonl
+	mv $@.part $@
+
+EVAL := cargo run --release -q -p eval --
+EVAL_DIR ?= build/eval
+
+# tsbp is scored with the script counts `make script` learned from the
+# train articles; build them first when missing.
+eval: $(EVAL_DEPS) | build/index.tsv build/script.tsv
+	mkdir -p $(EVAL_DIR)
+	@echo "== kautian"
+	$(EVAL) kautian build/index.tsv $(EXAMPLES) $(EVAL_SET) $(EVAL_DIR)/kautian-$(EVAL_SET)-rows.tsv
+	@echo "== icorpus"
+	$(EVAL) icorpus build/index.tsv $(ICORPUS) $(EXAMPLES) $(EVAL_SET) $(EVAL_DIR)/icorpus-$(EVAL_SET)-rows.tsv
+	@echo "== tsbp"
+	$(EVAL) tsbp build/index.tsv build/script.tsv $(TSBP) $(EVAL_SET) $(EVAL_DIR)/tsbp-$(EVAL_SET)-rows.tsv
+
+# Always scored on dev, whatever EVAL_SET the eval run asked for.
+build/script.tsv:
+	$(MAKE) script EVAL_SET=dev
+
+compare:
+	@test -n "$(BASE)" -a -n "$(NEW)" || { echo "usage: make compare BASE=<dir> NEW=<dir>"; exit 2; }
+	@for set in kautian icorpus tsbp; do \
+		echo "== $$set"; \
+		$(EVAL) compare $(BASE)/$$set-$(EVAL_SET)-rows.tsv $(NEW)/$$set-$(EVAL_SET)-rows.tsv || exit 1; \
+	done
 
 script: $(SCRIPT_DEPS) | build/index.tsv
 	mkdir -p dist

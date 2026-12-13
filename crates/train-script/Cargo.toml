@@ -8,5 +8,5 @@ description = "Learns per-word Hanji / romanization choice (Hàn-Lô lām) from 
 
 [dependencies]
 segmenter = { workspace = true }
+corpora = { workspace = true }
 csv = { workspace = true }
-serde_json = { workspace = true }

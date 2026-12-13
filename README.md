@@ -82,43 +82,68 @@ cargo run -p segmenter --example convert -- build/index.tsv guabehkhitsiahpng
 
 ## Evaluation
 
-`make eval` scores the word choice against the example sentences of the MOE
-Taiwanese Hokkien dictionary (教育部臺灣台語常用詞辭典): 7,787 sentences in Hanji
-with Kautian's Tâi-lô, from [taigi_typing](https://github.com/luke871016/taigi_typing)'s
-`exampleSentences.js` at the commit taigikeyboard pins as
-`corpus/taigi-typing`, downloaded at run time.
+`make eval` scores the converter end to end on three sets
+(`crates/eval`), all downloaded at run time from pinned commits:
 
-Each sentence's Tâi-lô is typed three ways — **written** (as Kautian writes
-it), **toneless** (tone marks removed) and **continuous** (tone marks, spaces
-and hyphens removed) — and the output is compared with Kautian's Hanji.
+| Set | Input | Expected | Tests |
+|---|---|---|---|
+| Kautian | example sentences of the MOE Taiwanese Hokkien dictionary (教育部臺灣台語常用詞辭典), Kautian's Tâi-lô, from [taigi_typing](https://github.com/luke871016/taigi_typing)'s `exampleSentences.js` at the commit taigikeyboard pins as `corpus/taigi-typing` | Kautian's Hanji | word choice |
+| iCorpus | news lines of `icorpus_hanji` ([taigi-corpus](https://github.com/taigikeyboard/taigi-corpus), CC BY 4.0, Han / Tâi-lô edition by 薛丞宏), typed with their word-aligned Tâi-lô — the author's readings (會 `e7` stays `e7`) | the line's Hanji; words the author kept romanized are left out | word choice |
+| tsbp | 台文通訊BONG報 Han-Lo articles cut into words as `make script` cuts them; each Hanji word typed with one of its readings, drawn by its frequency share with a fixed seed | the author's Hanji, and each word in the author's script | word and script choice |
+
+Each sentence is typed three ways — **written** (tone marks or digits as
+given), **toneless** (tones removed) and **continuous** (tones, spaces and
+hyphens removed). Per-sentence results go to
+`build/eval/<set>-<dev|holdout>-rows.tsv`; `make compare BASE=<dir> NEW=<dir>`
+pairs two runs' rows on sentence exact match and prints fixes, breaks, the
+exact McNemar p and breaks ÷ fixes per form (the paired test of BopoMola's
+release notes) — the ship gate of a change to the converter.
 
 | Metric | Meaning |
 |---|---|
-| hanji characters | Han characters right, by edit distance against Kautian's Hanji (punctuation and romanized words left out on both sides). A variant character (台 / 臺, 囝 / 囡) counts as an error |
-| sentences exact | Sentences whose Han characters all match |
-| word boundaries | Precision / recall / F1 of the positions between words, in letters of the typed text, against Kautian's word items |
+| hanji characters | Han characters right, by edit distance against the expected Hanji (punctuation and romanized words left out on both sides). A variant character (台 / 臺, 囝 / 囡) counts as an error |
+| sentences exact | Sentences with expected Hanji whose Han characters all match (tsbp also: Han-Lo — Hanji and every word's script, over all sentences) |
+| script | tsbp: words written in the author's script, all / romanized by the author / Hanji with one reading; a word is right when every output word overlapping it is in that script |
+| word boundaries | Precision / recall / F1 of the positions between words, in letters of the typed text, against the set's word cut (Kautian's word items, iCorpus's spaces, tsbp's dictionary cut) |
 | sentence boundaries | Sentences with every boundary right |
 
-The sentences are split by headword (every example of one headword lands in
-the same set; `crates/eval/src/corpus.rs`): **dev** (about 80%) and
-**holdout** (about 20%). Tune on dev only. `make eval EVAL_SET=holdout` is for
-milestone checks, and a change chosen by looking at holdout numbers makes
-holdout one more dev set. Per-sentence results go to
-`build/eval/<set>-rows.tsv`.
+Kautian is split by headword (every example of one headword lands in the
+same set; `crates/eval/src/corpus.rs`): **dev** (about 80%) and **holdout**
+(about 20%). iCorpus and tsbp are split by article (`crates/corpora`): 70 %
+train, 10 % dev, 20 % holdout; tsbp's split is the one `make script` trains
+on. Tune on dev only. `make eval EVAL_SET=holdout` is for milestone checks,
+and a change chosen by looking at holdout numbers makes holdout one more dev
+set.
 
 The score measures agreement with Kautian's Hanji choices, which the
 dictionary's frequencies do not always follow (`的` / `个`, `不` / `毋`). The
 sentences are CC BY-ND 3.0 TW and are used here for evaluation only: nothing
 learned from them is in the deployed page.
 
-Word choice, current dev score (6,159 sentences; v1, dictionary unigram;
-scored before the script step):
+The sets do not compare on "sentences exact": tsbp sentences are clauses cut
+at every break (4.5 words on average, Kautian 10.3), and tsbp's word cut comes
+from the same dictionary, so its boundary F1 is partly circular. iCorpus
+words spelled with an ideographic description sequence (`⿰下昏暗`) are left
+out of the Hanji score.
 
-| Input | hanji characters | sentences exact | word-boundary F1 | sentence boundaries |
+Current dev scores (v1 dictionary unigram + 4a script counts):
+
+| Set | Input | hanji characters | sentences exact | word-boundary F1 |
 |---|---|---|---|---|
-| written | 86.9% | 20.1% | 90.4% | 20.4% |
-| toneless | 75.4% | 7.0% | 88.0% | 15.2% |
-| continuous | 71.6% | 5.3% | 85.7% | 12.4% |
+| Kautian (6,159 sentences) | written | 86.9% | 20.1% | 90.4% |
+| | toneless | 75.4% | 7.0% | 88.0% |
+| | continuous | 71.6% | 5.3% | 85.7% |
+| iCorpus (6,614 lines) | written | 85.3% | 24.9% | 76.5% |
+| | toneless | 69.4% | 7.2% | 73.6% |
+| | continuous | 66.2% | 6.4% | 71.6% |
+| tsbp (29,310 sentences) | written | 83.9% | 49.9% (Han-Lo 45.4%) | 95.4% |
+| | toneless | 68.4% | 30.7% (Han-Lo 29.5%) | 90.8% |
+| | continuous | 65.8% | 29.5% (Han-Lo 28.7%) | 88.1% |
+
+tsbp script, written input: all words 87.2%, romanized by the author 74.8%,
+Hanji with one reading 96.8%. iCorpus segments more coarsely than the
+dictionary (觀察員 one word there), hence its low boundary precision (62.7%,
+recall 98.1%); no dev line is shared with a Kautian sentence.
 
 
 ### Script choice (Hàn-Lô lām)
@@ -131,7 +156,7 @@ dictionary: a romanized stretch is read by the converter (`khì--ah` → 去 +
 `ah`), a Hanji run by a Hanji lattice. Hanji does not show which reading was
 meant (會 huē / ē), so a Hanji word counts for each of its readings, split by
 dictionary frequency — in training and in scoring. Articles are split by id:
-70 % train, 10 % dev, 20 % holdout (`crates/train-script/src/main.rs`).
+70 % train, 10 % dev, 20 % holdout (`crates/corpora`).
 
 The score is the script decision on tsbp's own words, not on converter
 output: a word the converter would pick differently is not tested.

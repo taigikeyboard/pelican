@@ -1,16 +1,20 @@
-//! Scoring one converted sentence against Kautian's Hanji.
+//! Scoring one converted sentence.
 //!
-//! - Hanji: the Han characters of the output against those of Kautian's
-//!   Hanji (punctuation, digits and romanized words left out on both sides),
-//!   aligned by edit distance. Variant characters (台 / 臺) count as errors.
-//! - Word boundaries: positions between words, counted in letters of the
-//!   typed text, against the spaces of Kautian's Tâi-lô.
+//! - `score` (Kautian): the Han characters of the output against those of
+//!   Kautian's Hanji (punctuation, digits and romanized words left out on
+//!   both sides), aligned by edit distance; word boundaries in letters of
+//!   the typed text against the spaces of Kautian's Tâi-lô.
+//! - `score_words` (iCorpus, tsbp): gold words with known readings, aligned
+//!   with the output by letter offsets, so Hanji (word choice) and script
+//!   are scored apart.
+//!
+//! Variant characters (台 / 臺) count as errors in both.
 
 use std::collections::BTreeSet;
 use std::ops::AddAssign;
 
 use segmenter::{
-    Analysis, TokenKind, is_attached_mark, is_han, is_hyphen, is_roman_letter, is_tone_mark,
+    Analysis, Token, TokenKind, is_attached_mark, is_han, is_hyphen, is_roman_letter, is_tone_mark,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -36,19 +40,203 @@ impl Form {
         }
     }
 
-    /// The text a reader would type for `tailo` in this form.
+    /// The text a reader would type for `tailo` (tone marks or tone digits)
+    /// in this form.
     pub fn input(self, tailo: &str) -> String {
         let toneless = |c: &char| !is_tone_mark(*c);
         match self {
             Form::Written => tailo.to_owned(),
-            Form::Toneless => tailo.nfd().filter(toneless).nfc().collect(),
-            Form::Continuous => tailo
+            Form::Toneless => strip_tone_digits(tailo)
+                .nfd()
+                .filter(toneless)
+                .nfc()
+                .collect(),
+            Form::Continuous => strip_tone_digits(tailo)
                 .nfd()
                 .filter(toneless)
                 .filter(|&c| !c.is_whitespace() && !is_hyphen(c))
                 .nfc()
                 .collect(),
         }
+    }
+}
+
+/// Drops a tone digit 1–9 written right after a letter (`tsit4` → `tsit`);
+/// numbers standing alone stay.
+fn strip_tone_digits(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut after_letter = false;
+    for c in text.chars() {
+        if after_letter && ('1'..='9').contains(&c) {
+            continue;
+        }
+        after_letter = is_roman_letter(c);
+        out.push(c);
+    }
+    out
+}
+
+/// One word of a gold sentence whose reading is known word by word.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GoldWord {
+    /// Letters of its reading (`letters`): where it sits in any typed form.
+    pub letters: usize,
+    /// Its Han characters, or `None` when the author wrote it romanized.
+    pub hanji: Option<String>,
+    /// A Hanji word with one dictionary reading: its script is decided by
+    /// the word alone (reported apart from the ambiguous ones).
+    pub single_reading: bool,
+}
+
+/// Script choice on gold words: (right, total) per class. A word counts as
+/// right only when one output token covers exactly its letters.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct ScriptCounts {
+    pub all: (usize, usize),
+    pub romanized: (usize, usize),
+    pub single_reading: (usize, usize),
+}
+
+impl AddAssign for ScriptCounts {
+    fn add_assign(&mut self, o: ScriptCounts) {
+        for (a, b) in [
+            (&mut self.all, o.all),
+            (&mut self.romanized, o.romanized),
+            (&mut self.single_reading, o.single_reading),
+        ] {
+            a.0 += b.0;
+            a.1 += b.1;
+        }
+    }
+}
+
+/// A sentence scored word by word.
+#[derive(Debug, PartialEq)]
+pub struct WordSentence {
+    pub sentence: Sentence,
+    pub script: ScriptCounts,
+}
+
+impl WordSentence {
+    /// Every Hanji right and every word in the author's script.
+    pub fn han_lo_exact(&self) -> bool {
+        self.sentence.hanji_exact() && self.script.all.0 == self.script.all.1
+    }
+}
+
+/// Scores `analysis` against gold words aligned by letter offsets.
+///
+/// - Hanji: the Han characters of the gold Hanji words against those of the
+///   words the converter chose (each token's first candidate, whatever
+///   script `choose_scripts` gave it), output words inside a stretch of
+///   gold romanized words left out — the author gave no Hanji to compare
+///   with.
+/// - Boundaries: gold word ends against output token ends, in letters.
+/// - Script: per gold word, whether every output token overlapping its
+///   letters is in the author's script. Segmentation alone never makes a
+///   script error (一種 as one token for 一 + 種 is right).
+pub fn score_words(gold: &[GoldWord], analysis: &Analysis) -> WordSentence {
+    let mut offset = 0;
+    let gold_spans: Vec<(usize, usize, &GoldWord)> = gold
+        .iter()
+        .filter(|w| w.letters > 0)
+        .map(|w| {
+            let start = offset;
+            offset += w.letters;
+            (start, offset, w)
+        })
+        .collect();
+    let gold_total = offset;
+    let mut offset = 0;
+    let output_spans: Vec<(usize, usize, &Token)> = analysis
+        .tokens
+        .iter()
+        .filter(|t| matches!(t.kind, TokenKind::Word | TokenKind::Roman))
+        .filter_map(|t| {
+            let n = letters(&t.surface);
+            (n > 0).then(|| {
+                let start = offset;
+                offset += n;
+                (start, offset, t)
+            })
+        })
+        .collect();
+
+    let gold_hanji: Vec<char> = gold
+        .iter()
+        .filter_map(|w| w.hanji.as_deref())
+        .flat_map(str::chars)
+        .filter(|&c| is_han(c))
+        .collect();
+    // Neighbouring romanized gold words merged into stretches, so an output
+    // word straddling two of them is left out too.
+    let mut stretches: Vec<(usize, usize)> = Vec::new();
+    for &(s, e, w) in &gold_spans {
+        if w.hanji.is_some() {
+            continue;
+        }
+        match stretches.last_mut() {
+            Some(last) if last.1 == s => last.1 = e,
+            _ => stretches.push((s, e)),
+        }
+    }
+    let inside_romanized =
+        |start: usize, end: usize| stretches.iter().any(|&(s, e)| s <= start && end <= e);
+    let output_hanji: Vec<char> = output_spans
+        .iter()
+        .filter(|&&(s, e, _)| !inside_romanized(s, e))
+        .filter_map(|(_, _, t)| t.candidates.first())
+        .flat_map(|c| c.hanzi.chars())
+        .filter(|&c| is_han(c))
+        .collect();
+    let (hanji_errors, substitutions) = edit_distance(&output_hanji, &gold_hanji);
+
+    // Word ends between words: each side's last end is the text's end.
+    let gold_ends: BTreeSet<usize> = gold_spans
+        .iter()
+        .map(|s| s.1)
+        .filter(|&e| e != gold_total)
+        .collect();
+    let output_ends: BTreeSet<usize> = output_spans
+        .iter()
+        .map(|s| s.1)
+        .filter(|&e| e != offset)
+        .collect();
+    let both = gold_ends.intersection(&output_ends).count();
+
+    let mut script = ScriptCounts::default();
+    for &(s, e, w) in &gold_spans {
+        let romanized = w.hanji.is_none();
+        let mut overlapping = output_spans
+            .iter()
+            .filter(|&&(os, oe, _)| os < e && s < oe)
+            .peekable();
+        let right = overlapping.peek().is_some()
+            && overlapping
+                .all(|(_, _, t)| (t.kind == TokenKind::Roman || t.romanized) == romanized);
+        let add = |slot: &mut (usize, usize)| {
+            slot.0 += usize::from(right);
+            slot.1 += 1;
+        };
+        add(&mut script.all);
+        if romanized {
+            add(&mut script.romanized);
+        } else if w.single_reading {
+            add(&mut script.single_reading);
+        }
+    }
+    WordSentence {
+        sentence: Sentence {
+            counts: Counts {
+                hanji: gold_hanji.len(),
+                hanji_errors,
+                boundaries_both: both,
+                boundaries_extra: output_ends.len() - both,
+                boundaries_missed: gold_ends.len() - both,
+            },
+            substitutions,
+        },
+        script,
     }
 }
 
@@ -118,7 +306,7 @@ pub fn score(gold_hanji: &str, gold_tailo: &str, analysis: &Analysis) -> Sentenc
 
 /// Letters in `word`: base letters after NFD, with marks, digits and
 /// punctuation left out — the same count in every typed form.
-fn letters(word: &str) -> usize {
+pub fn letters(word: &str) -> usize {
     word.nfd()
         .filter(|&c| is_roman_letter(c) && !is_attached_mark(c))
         .count()
@@ -186,6 +374,71 @@ mod tests {
         assert_eq!(Form::Written.input(tailo), tailo);
         assert_eq!(Form::Toneless.input(tailo), "Li bo tso m-tioh, bian kiann!");
         assert_eq!(Form::Continuous.input(tailo), "Libotsomtioh,biankiann!");
+    }
+
+    #[test]
+    fn forms_strip_tone_digits_but_keep_numbers() {
+        let tl = "tsit4-ma2 2008 ni5";
+        assert_eq!(Form::Written.input(tl), tl);
+        assert_eq!(Form::Toneless.input(tl), "tsit-ma 2008 ni");
+        assert_eq!(Form::Continuous.input(tl), "tsitma2008ni");
+    }
+
+    #[test]
+    fn word_scores_leave_gold_romanized_words_out_of_hanji() {
+        let index = Index::from_tsv("我\tguá\t10\n欲\tbeh\t10\n去\tkhì\t10\n").unwrap();
+        let word = |letters, hanji: Option<&str>| GoldWord {
+            letters,
+            hanji: hanji.map(str::to_owned),
+            single_reading: true,
+        };
+        // The author wrote 我 beh 去.
+        let gold = [word(3, Some("我")), word(3, None), word(3, Some("去"))];
+        let analysis = segmenter::convert(&index, "guabehkhi");
+        let scored = score_words(&gold, &analysis);
+        // trace: output 我|欲|去 at letters [0,3) [3,6) [6,9); 欲 lies inside
+        // the gold romanized beh → Hanji 我去 vs 我去, no error. Script: beh
+        // came out as Hanji (no script choice ran) → 2 of 3 right, the
+        // romanized word wrong; boundaries {3, 6} both sides.
+        assert_eq!(scored.sentence.counts.hanji, 2);
+        assert_eq!(scored.sentence.counts.hanji_errors, 0);
+        assert_eq!(scored.sentence.counts.boundaries_both, 2);
+        assert_eq!(scored.script.all, (2, 3));
+        assert_eq!(scored.script.romanized, (0, 1));
+        assert_eq!(scored.script.single_reading, (2, 2));
+        assert!(!scored.han_lo_exact());
+    }
+
+    fn gold(letters: usize, hanji: Option<&str>) -> GoldWord {
+        GoldWord {
+            letters,
+            hanji: hanji.map(str::to_owned),
+            single_reading: false,
+        }
+    }
+
+    #[test]
+    fn segmentation_alone_is_no_script_error() {
+        let index = Index::from_tsv("一種\ttsi̍t-tsióng\t10\n一\ttsi̍t\t1\n種\ttsióng\t1\n").unwrap();
+        // trace: gold 一 [0,4) + 種 [4,10); output one token 一種 [0,10),
+        // Hanji like both gold words → script 2 of 2, Han-Lo exact.
+        let analysis = segmenter::convert(&index, "tsittsiong");
+        let scored = score_words(&[gold(4, Some("一")), gold(6, Some("種"))], &analysis);
+        assert_eq!(scored.script.all, (2, 2));
+        assert!(scored.han_lo_exact());
+    }
+
+    #[test]
+    fn a_word_straddling_two_romanized_words_has_no_hanji_to_score() {
+        let index = Index::from_tsv("較輸\tkhah-su\t10\n").unwrap();
+        // trace: gold khah [0,4) + su [4,6), both romanized → one stretch
+        // [0,6); output 較輸 [0,6) lies inside it → no Hanji on either side.
+        // Its script (Hanji) is wrong for both words.
+        let analysis = segmenter::convert(&index, "khahsu");
+        let scored = score_words(&[gold(4, None), gold(2, None)], &analysis);
+        assert_eq!(scored.sentence.counts.hanji, 0);
+        assert_eq!(scored.sentence.counts.hanji_errors, 0);
+        assert_eq!(scored.script.romanized, (0, 2));
     }
 
     #[test]
