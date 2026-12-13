@@ -19,10 +19,14 @@ reference for the TaigiKeyboard engine, which keeps its own implementation
 | 1 | Evaluation harness, Han-Lo → TL (PR #1; replaced by phase 2) | Merged |
 | 2 | Evaluation for romanization → Hanji: Kautian Tâi-lô in (toned and toneless), Kautian Hanji expected | Done |
 | 3 | Converter v1: input normalization (TL / POJ, marks / digits / none), syllabification of spaceless input, reading-keyed word lattice, unigram Viterbi; page switched to the new direction | Done |
-| 4 | Hàn-Lô lām: per-word script choice trained on tsbp — 4a script prior, 4b context | In progress |
-| 5 | `(hanzi, tl)` word bigram with backoff, trained on iCorpus Hanji–Tâi-lô (CC BY 4.0) | Pending |
-| 6 | Reading-constrained rescoring with a character n-gram trained on plain Hanji text (permissive / share-alike sources) | Pending |
-| 7 | Candidate: small non-autoregressive model (CTC), only once phases 5–6 show where a dictionary model stops | Not planned |
+| 4 | Hàn-Lô lām: per-word script choice trained on tsbp — 4a script prior (`4d290dd`); 4b context table superseded by phases 5–10. 4a stays as the script cost inside the lattice | 4a Done |
+| 5 | End-to-end evaluation: iCorpus split with exact readings (word choice) and tsbp with share-sampled readings (word + script); paired fixes / breaks test | Pending |
+| 6 | Spike: stock 會意 forward pass in Rust → wasm (SIMD128), timed in desktop and phone browsers; sets the time budget, go / no-go for phases 7–10 | Pending |
+| 7 | Word-level lattice: nodes are (span, hanzi, tl, script); k-best / beam over them, candidates deduplicated by output text, chunks of ≤ 64 tokens; oracle rate by sentence length | Pending |
+| 8 | Neural re-ranker training: 會意 continued on Taigi Han-Lo text, vocabulary extended with toned romanized syllables; full fine-tune vs LoRA vs a from-scratch small model | Pending |
+| 9 | Rust inference in `segmenter` (int8), parity with PyTorch on the int8 export, fusion tuned on dev, ship gate on dev then holdout | Pending |
+| 10 | Page: model loaded with the dictionary, Web Worker, CC BY-SA attribution | Pending |
+| — | `(hanzi, tl)` word bigram (iCorpus) and character n-gram rescoring — the previous phases 5–6; re-decided after the phase 7 oracle rate shows whether candidate recall, not ranking, is the limit | Re-decide |
 
 Every phase reports the Phase 2 dev numbers before and after; holdout only at
 milestones.
@@ -127,14 +131,149 @@ the written script as the label.
   (鞋 ê would follow 的 ê). Harmless while the unigram converter always picks
   a reading's top word; phase 5 (bigram) can pick 鞋, and then the key needs
   the Hanji too.
-- 4b. Context: `(previous reading, reading, next reading) → script` with
-  backoff to `(previous, reading)`, `(reading, next)`, then 4a.
+- 4b (context table) is superseded: the phase 8–9 language model reads the
+  whole sentence (USER 2026-12-13).
 - Evaluation: (1) script accuracy on tsbp dev words, with romanized
   precision / recall, against all-Hanji and LKK-only baselines; (2) the
   Kautian Hanji score stays, computed on the chosen words before the script
   step, so word choice and script choice are measured apart.
 
-### 5. Word bigram
+### Neural direction (phases 5–10)
+
+USER 2026-12-13: a neural network for both word choice and script choice,
+trained with an LLM and with methods for small datasets; inference written in
+Rust inside the existing wasm; training in local PyTorch with the weights
+committed; base model 會意 SJ-SR-10-31M; the model replaces the 4a decision
+only if it wins on dev (confirmed on holdout), never both side by side.
+
+Design (one model for both decisions): the lattice proposes, the language
+model disposes. The lattice's nodes become words in a script — (span, hanzi,
+tl, script), costed as word cost − ln P(script | reading) from 4a — so its
+k-best paths already carry word and script alternatives (的 / 个 / 會, `ê` /
+的). A character language model scores each candidate chunk, and the score
+is fused with the lattice cost. The model never generates text, so it cannot
+invent a word or drop a syllable, and it needs no reading–text pairs: the
+lattice guarantees the reading. It trains on plain Han-Lo text — the
+small-data route. Pre-implementation review 2026-12-13 (findings H1–H4,
+M1–M6, L1–L5) is folded in below.
+
+Small-data methods, and why:
+
+- Data: tsbp train split ≈ 1 M words of Han-Lo text, plus iCorpus Hanji
+  (64,110 lines, CC BY 4.0). 會意 was trained from scratch on 1.18 × 10⁹
+  tokens (BopoMola `docs/releases/sj-sr-10-31m.md`); our text is three orders
+  of magnitude smaller. ainuKey's word LSTM overfit a 1.09 M-token corpus by
+  epoch ≈ 7 yet beat its n-gram (`references/ainuKey/tools/neural/README.md:36`).
+- Transfer: 會意 already reads Traditional Chinese. Its 10,374 characters
+  cover 99.28 % of tsbp's 1,472,962 Han characters (111 types missing, led by
+  个 8,801, 囥 585, 攑 400; measured 2026-12-13).
+- Re-rank only: discriminating among candidates needs less data than
+  generating (BopoMola re-ranks the top 8, `docs/spec/models.md:342`).
+- Parameter-efficient tuning: LoRA on attention / MLP against full
+  fine-tuning. Embeddings are tied, so new token rows train in full in both.
+- Vocabulary extension with informed initialization: one token per toned
+  romanized syllable (the form the page shows; it keeps ē apart from ê; one
+  syllable ≈ one Hanji, so log-likelihoods compare across scripts). Its
+  embedding starts as the frequency-weighted mean of the Hanji embeddings with
+  that exact toned reading, toneless readings only when none exist; the 111
+  missing Taigi characters start the same way. No reference in `references/`
+  covers this initialization. Letters as tokens (3–5× longer sequences) and
+  one `[SEP]` per romanized word (loses which word) are rejected.
+- Early stopping on dev; training sequences tokenized exactly as the
+  converter reads text (romanized words through `convert`, as
+  `crates/train-script/src/tsbp.rs` does). Kautian stays evaluation-only
+  (CC BY-ND) and measures out-of-domain transfer.
+
+#### 5. End-to-end evaluation
+
+- Word choice: iCorpus split into train / dev / holdout by line hash; its
+  Tâi-lô is exact, so the input carries the readings the author meant (會 ē
+  stays ē). Checked for sentences shared with Kautian.
+- Word + script: tsbp dev articles, each Hanji word's reading drawn from its
+  frequency share with a fixed seed (the most frequent reading would hide
+  exactly the errors the model should fix). Script accuracy reported on
+  romanized words and on Hanji words with one reading separately.
+- Three input forms (written, toneless, continuous). Metrics: character
+  accuracy over Hanji and romanized words, sentence exact match; ship
+  comparisons paired — fixes, breaks, exact McNemar p, breaks ÷ fixes (as in
+  BopoMola's release notes). Kautian is scored on the chosen words' hanzi,
+  not on `text()`.
+
+#### 6. Spike: inference cost in the browser
+
+- ≈ 65 MFLOP per token → ≈ 4 GFLOP per 64-token candidate; BopoMola needs
+  139 ms p95 for 8 × 64 natively on an M1 (`docs/releases/sj-sr-10-31m.md`).
+  The page converts the whole text on the main thread after each debounce
+  (`web/src/main.ts`), built with `opt-level = "s"`.
+- Load the stock `tinylm.sjtl` in a Rust forward pass compiled to wasm with
+  SIMD128, check its log-likelihoods against BopoMola's numpy reference
+  (`references/BopoMola/tools/lib/tinylm.py:97-131`), time N × 64 tokens in a
+  desktop and a phone browser, with shared prefixes reused (KV cache).
+- Output: a time budget per sentence, the N it allows, Web Worker and
+  per-sentence cache design. Phases 7–10 go ahead only if it fits.
+
+#### 7. Word-level lattice and candidates
+
+- Today each edge keeps only its cheapest word (`crates/segmenter/src/lib.rs`
+  `edge`, `best_path`); k-best over it would vary only the split. Nodes become
+  (span, hanzi, tl, script) as in akaza, whose nodes are words
+  (`references/akaza/libakaza/src/graph/graph_resolver.rs:121-200`).
+- Candidates are deduplicated by output text (romanized 的 and 个 both print
+  `ê`). Long input is cut into chunks of ≤ 64 tokens with a 1-token overlap
+  (BopoMola `docs/training.md` §7.2) and re-ranked per chunk, or decoded
+  left to right with a beam the LM scores incrementally — chosen by the
+  phase 6 numbers.
+- Report the oracle (is the reference among the top N) for N ∈ {1, 4, 8,
+  16} by sentence-length bucket, and the best-in-N character accuracy.
+- The page's word tokens, candidate lists and lattice table are rebuilt from
+  the chosen candidate, not from the 1-best path.
+
+#### 8. Training
+
+- `train/` (Python, PyTorch, pinned with `uv`): load 會意 int8
+  (`tinylm.sjtl`, release `sj-sr-10-31m` of Nanako0129/shanjie, SHA-256
+  `ee109fb2…70d4`), dequantize, rebuild the architecture after
+  `references/BopoMola/tools/lib/tinylm.py:97-131` (pre-LN decoder, 8 layers,
+  width 512, 8 heads, context 64, tied embeddings).
+- Training text: tsbp train split and iCorpus train split; sequences
+  `[BOS]` + Han-Lo text, romanized words as toned syllable tokens, romanized
+  text no dictionary word covers as one extra token.
+- Runs: (a) full fine-tune, (b) LoRA, (c) from-scratch small model (a few M
+  parameters) as the control. Fixed seeds; each run records data hashes, dev
+  perplexity, and dev conversion accuracy through the phase 9 fusion.
+- Licence: weights derived from 會意 ship under CC BY-SA 4.0 with its full
+  attribution (Wikipedia contributors, Tatoeba contributors, the OPUS
+  OpenSubtitles citation, from its release notes); code stays Apache-2.0, as
+  BopoMola splits them. tsbp's licence stays unknown (USER decision, phase
+  4); a model trained for many epochs on it can memorize passages, which
+  widens that exposure.
+
+#### 9. Rust inference, fusion, ship gate
+
+- Forward pass in `segmenter` from phase 6, int8 rows with a float32 scale
+  per row as SJTL stores them.
+- Parity against PyTorch on the same dequantized int8 export, max |ΔLL| ≤
+  1e-4 (BopoMola's tolerance); dev tuning and the ship gate use that int8
+  file, never the fp32 checkpoint.
+- Fusion in one log base: `s'(c) = −cost(c) + α·LL(c)`; re-rank only when the
+  top two are within τ, switch only when the winner leads by δ
+  (`references/BopoMola/docs/training.md:142`); α, τ, δ tuned on dev.
+- Ship gate: on phase 5 dev, net fixes > 0, McNemar p < 0.05, breaks ÷ fixes
+  ≤ 0.65 (BopoMola's rule), and the Kautian dev character accuracy within
+  0.5 points of 4a; then one holdout run.
+
+#### 10. Page
+
+- The model file (≈ 31 MB int8; LoRA merged into the weights is the same
+  size) is fetched in the same `Promise.all` as the dictionary; a failure
+  shows the existing load error. No interim lattice-only output.
+- Inference in a Web Worker so typing stays responsive.
+- Commit only shipping weight files (each retrain adds ≈ 31 MB to git
+  history; GitHub rejects files over 100 MB).
+- CC BY-SA attribution for 會意 and its sources beside the data notes.
+
+### Word bigram (re-decide)
+
 
 - Data: `icorpus_hanji` in taigikeyboard/taigi-corpus — 64,110 lines,
   365,790 Hanji words, each aligned with its Tâi-lô (numeric tones), CC BY 4.0,
@@ -145,7 +284,7 @@ the written script as the label.
 - Evaluated on Kautian (a different source and genre), so the number is an
   out-of-domain one.
 
-### 6. Character n-gram rescoring
+### Character n-gram rescoring (re-decide)
 
 - The n-best paths from phase 5 are rescored with a Hanji character 1–3-gram
   or pair-PMI table; only candidates that match the input reading are scored
@@ -159,19 +298,27 @@ the written script as the label.
 | Mainstream practice | Source | This plan |
 |---|---|---|
 | Reading-keyed prefix lattice, Viterbi | akaza `graph/segmenter.rs:61`, mozc `converter/immutable_converter.cc:667` | Phase 3 |
-| Unigram + bigram word costs with unknown-bigram fallback | akaza `graph/lattice_graph.rs:165` | Phase 5 |
+| Unigram + bigram word costs with unknown-bigram fallback | akaza `graph/lattice_graph.rs:165` | Word bigram (re-decide) |
 | A second script form of the same reading as its own candidate (hiragana / katakana nodes beside the kanji words) | akaza `graph/graph_builder.rs:104-175` | Phase 4 (romanized form of each word) |
-| Script choice from context, backoff table | TaigiKeyboard `docs/reports/2026-12-07-hanlo-usage-tsbp.md` § Context dependence | Phase 4b |
+| Script choice from context | TaigiKeyboard `docs/reports/2026-12-07-hanlo-usage-tsbp.md` § Context dependence | Phases 8–9 (the language model reads the sentence) |
 | Fixed penalty for a corrected / fuzzy key | mozc `converter/key_corrector.cc:510` | Phase 3 (toneless) |
-| Model only rescores candidates that match the reading | setsuna `pipeline/rescore.rs`, Zenzai `ZenzCandidateEvaluator.swift:369` | Phase 6 |
+| Model only rescores candidates that match the reading | setsuna `pipeline/rescore.rs`, Zenzai `ZenzCandidateEvaluator.swift:369`, BopoMola `docs/spec/models.md:342` | Phases 7–9 |
+| Small character LM re-ranks the decoder's top N, fused with a gap / margin gate | BopoMola `docs/training.md:142` | Phase 9 |
+| Word nodes, k-best paths over them | akaza `graph/graph_resolver.rs:121-200` | Phase 7 |
+| Paired ship test: fixes / breaks, McNemar, breaks ÷ fixes | BopoMola `docs/releases/sj-sr-10-31m.md` | Phases 5, 9 |
+| int8 rows with a per-row scale, parity tolerance against the reference | BopoMola `docs/releases/sj-sr-10-31m.md` | Phases 6, 9 |
 | Dev / holdout discipline | BopoMola `eval/README.md` | Phases 1–2 |
 
 Deliberately not adopted:
 
 - POS connection matrix (mozc): needs POS-tagged Taigi text that does not
   exist.
-- Generative LM conversion (Zenzai, jinen, Asteria): needs on the order of
-  10^8 reading–text pairs and a GGUF runtime in the browser.
+- Generative LM conversion (Zenzai, jinen, Asteria; mozkey's free greedy
+  generation then reading check, `references/mozkey/src/session/zenz_output_validator.cc:913-973`):
+  needs on the order of 10^8 reading–text pairs and a GGUF runtime in the
+  browser; re-ranking lattice candidates gets the reading guarantee for free.
 - LLM APIs (Sumibi, hatoko, rakukan's external model): the page stays
   offline and static.
-- A neural HAN / LO token classifier (`taigi-hanlo-converter`): its labels leak the script; a context table captures the measured gain at a fraction of the size, and a neural model is worth trying only if evaluation shows a gap the table leaves.
+- A separate neural HAN / LO token classifier (`taigi-hanlo-converter`): its
+  labels leak the script, and one sentence-level language model covers word
+  and script choice together.
