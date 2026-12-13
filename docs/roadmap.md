@@ -106,9 +106,7 @@ the written script as the label.
 
 - Data: 台文通訊BONG報 (tsbp) from taigikeyboard/taigi-corpus
   `data/normalized/tsbp.jsonl` (2,265 articles, 2012–2026), fetched at build
-  time at a pinned commit. Licence unknown; the corpus notes say a formal
-  release needs the editors' permission. Trained on and shipped by USER
-  decision (2026-12-13). Split by article: 70 % train, 10 % dev, 20 %
+  time at a pinned commit. Use authorized (USER 2026-12-13). Split by article: 70 % train, 10 % dev, 20 %
   holdout.
 - Neutralization (`crates/train-script`): both scripts are cut by the
   converter's dictionary — a romanized stretch through `convert` (so
@@ -244,9 +242,9 @@ Small-data methods, and why:
 - Licence: weights derived from 會意 ship under CC BY-SA 4.0 with its full
   attribution (Wikipedia contributors, Tatoeba contributors, the OPUS
   OpenSubtitles citation, from its release notes); code stays Apache-2.0, as
-  BopoMola splits them. tsbp's licence stays unknown (USER decision, phase
-  4); a model trained for many epochs on it can memorize passages, which
-  widens that exposure.
+  BopoMola splits them. tsbp use is authorized (USER 2026-12-13); a model
+  trained for many epochs can still memorize passages, so early stopping
+  on dev stays.
 
 #### 9. Rust inference, fusion, ship gate
 

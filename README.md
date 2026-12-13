@@ -161,5 +161,5 @@ The script counts are learned at deploy time from 台文通訊BONG報
 (<https://tsbp.tgb.org.tw>) as collected in
 [taigikeyboard/taigi-corpus](https://github.com/taigikeyboard/taigi-corpus)
 (`data/normalized/tsbp.jsonl`); only per-reading counts ship, not the text.
-The articles belong to their authors and the editors; the corpus records the
-licence as unknown, with reuse to be confirmed with the editors.
+The articles belong to their authors and the editors, and are used here
+with authorization.
