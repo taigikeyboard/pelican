@@ -54,6 +54,8 @@ code.
 | `crates/build-index` | `dictionary.csv` → `index.tsv` |
 | `crates/train-script` | `make script`: tsbp → `script.tsv` (Hàn-Lô lām counts) and its score |
 | `crates/eval` | `make eval`: scores word choice against Kautian example sentences |
+| `crates/lm-data` | `make lm-data`: tsbp and iCorpus as the language model's training text, and the converter's dev candidates |
+| `train/` | PyTorch training and comparison of the language model (`train/README.md`); not on the page yet |
 | `web/` | The page (HTML, CSS, TypeScript) |
 | `docs/roadmap.md` | Phases and the references behind them |
 

@@ -1,0 +1,11 @@
+[package]
+name = "lm-data"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Writes the language model's training text and the readings its new tokens start from"
+
+[dependencies]
+segmenter = { workspace = true }
+corpora = { workspace = true }

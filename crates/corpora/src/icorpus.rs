@@ -6,6 +6,9 @@
 //! The TL is what the author meant, so typing it gives the converter the
 //! exact readings (會 `e7` stays `e7`): a test of word choice alone.
 
+/// Salt of the article split (`crate::split_of`); fixed for good.
+pub const SPLIT_SALT: &str = "taigi-segmenter-icorpus-2026-12-13";
+
 /// One word: its written form (Hanji, or romanization the author kept, such
 /// as `kinn1` or `Obama`) and its TL.
 #[derive(Debug, Clone, PartialEq)]

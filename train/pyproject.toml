@@ -1,0 +1,28 @@
+[project]
+name = "taigi-lm-train"
+version = "0.1.0"
+description = "Trains the Han-Lo language model of the converter (docs/roadmap.md phase 8)"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "numpy>=2.5.5",
+    "torch>=2.15.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 132
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B905"] # zip(strict=): the lengths match by construction

@@ -62,15 +62,10 @@ fn run(
         let split = corpora::split_of(tsbp::SPLIT_SALT, &article.id);
         if split == Split::Train {
             for item in tsbp::items(&article.text, &index, &reader) {
-                if let Item::Word {
-                    readings,
-                    romanized,
-                    ..
-                } = item
-                {
-                    for (key, share) in readings {
+                if let Item::Word(word) = item {
+                    for (key, share) in word.readings {
                         let entry = counts.entry(key).or_default();
-                        if romanized {
+                        if word.romanized {
                             entry.0 += share;
                         } else {
                             entry.1 += share;
@@ -118,11 +113,7 @@ fn run(
         .iter()
         .flatten()
         .filter_map(|item| match item {
-            Item::Word {
-                readings,
-                romanized,
-                ..
-            } => Some((readings.as_slice(), *romanized)),
+            Item::Word(word) => Some((word.readings.as_slice(), word.romanized)),
             Item::Break => None,
         })
         .collect();

@@ -11,9 +11,9 @@
 use std::error::Error;
 
 use corpora::hanji::HanjiReader;
-use corpora::tsbp::{self, Item};
+use corpora::tsbp::{self, Article, Item, Word};
 use corpora::{Split, fnv1a};
-use segmenter::{ScriptModel, is_han};
+use segmenter::{Index, ScriptModel, is_han};
 
 use crate::oracle::{self, Oracle};
 use crate::report::{Rows, Texts, Totals};
@@ -32,34 +32,8 @@ pub fn run(
     let model = ScriptModel::from_tsv(&std::fs::read_to_string(script)?)?;
     let articles = tsbp::parse(&std::fs::read_to_string(tsbp_path)?)?;
 
-    let mut sentences: Vec<(String, Vec<GoldWord>)> = Vec::new();
-    let mut scored_articles = 0;
-    for article in &articles {
-        if corpora::split_of(tsbp::SPLIT_SALT, &article.id) != set {
-            continue;
-        }
-        scored_articles += 1;
-        let items = tsbp::items(&article.text, &index, &reader);
-        for (n, run) in items.split(|i| *i == Item::Break).enumerate() {
-            if run.is_empty() {
-                continue;
-            }
-            let id = format!("{}:{n}", article.id);
-            let mut draw = Draw::new(&id);
-            let words = run
-                .iter()
-                .filter_map(|item| match item {
-                    Item::Word {
-                        surface,
-                        readings,
-                        romanized,
-                    } => Some(typed_word(surface, readings, *romanized, &mut draw)),
-                    Item::Break => None,
-                })
-                .collect();
-            sentences.push((id, words));
-        }
-    }
+    let sentences = sentences(&articles, set, &index, &reader);
+    let scored_articles = articles.iter().filter(|a| in_set(a, set)).count();
     println!(
         "{} articles  {scored_articles}, sentences {}, words {}",
         set.name(),
@@ -72,8 +46,7 @@ pub fn run(
         let mut total = Totals::default();
         let mut oracle = Oracle::default();
         for (id, words) in &sentences {
-            let typed: Vec<&str> = words.iter().map(|w| w.reading.as_str()).collect();
-            let written = typed.join(" ");
+            let written = written(words);
             let input = form.input(&written);
             let candidates = segmenter::n_best(&index, Some(&model), &input, oracle::CANDIDATES);
             let scored = score::score_words(words, &candidates[0]);
@@ -102,13 +75,52 @@ pub fn run(
     Ok(())
 }
 
+fn in_set(article: &Article, set: Split) -> bool {
+    corpora::split_of(tsbp::SPLIT_SALT, &article.id) == set
+}
+
+/// The set's sentences, each with its id (`article:n`).
+pub fn sentences(
+    articles: &[Article],
+    set: Split,
+    index: &Index,
+    reader: &HanjiReader,
+) -> Vec<(String, Vec<GoldWord>)> {
+    let mut sentences = Vec::new();
+    for article in articles.iter().filter(|a| in_set(a, set)) {
+        let items = tsbp::items(&article.text, index, reader);
+        for (n, run) in items.split(|i| *i == Item::Break).enumerate() {
+            if run.is_empty() {
+                continue;
+            }
+            let id = format!("{}:{n}", article.id);
+            let mut draw = Draw::new(&id);
+            let words = run
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Word(word) => Some(typed_word(word, &mut draw)),
+                    Item::Break => None,
+                })
+                .collect();
+            sentences.push((id, words));
+        }
+    }
+    sentences
+}
+
+/// The sentence as typed in the written form.
+pub fn written(words: &[GoldWord]) -> String {
+    let typed: Vec<&str> = words.iter().map(|w| w.reading.as_str()).collect();
+    typed.join(" ")
+}
+
 /// A word with the reading to type for it (a reading key, `tsit4-ma2`).
-fn typed_word(
-    surface: &str,
-    readings: &[(String, f64)],
-    romanized: bool,
-    draw: &mut Draw,
-) -> GoldWord {
+fn typed_word(word: &Word, draw: &mut Draw) -> GoldWord {
+    let Word {
+        surface,
+        readings,
+        romanized,
+    } = word;
     // Drawn in key order, not index order: reordering the index (a
     // frequency tie broken differently) must not change what is typed, or
     // `compare` could not pair the runs.
@@ -128,8 +140,8 @@ fn typed_word(
     GoldWord {
         letters: score::letters(&key),
         reading: key,
-        hanji: (!romanized).then(|| surface.chars().filter(|&c| is_han(c)).collect()),
-        single_reading: !romanized && readings.len() == 1,
+        hanji: (!*romanized).then(|| surface.chars().filter(|&c| is_han(c)).collect()),
+        single_reading: !*romanized && readings.len() == 1,
     }
 }
 

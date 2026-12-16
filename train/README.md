@@ -1,0 +1,26 @@
+# Training the Han-Lo language model
+
+Roadmap phase 8 (`docs/roadmap.md`). Needs [uv](https://docs.astral.sh/uv/) and 16 GB of memory; an Apple M4 takes about 5 minutes per
+epoch at full size.
+
+```sh
+make huiyi lm-data                                                 # the base model, the text, the dev candidates
+uv run --project train python train/train.py full --base huiyi     # build/lm/runs/full/{model.pt,log.json}
+uv run --project train python train/rerank.py full                 # build/lm/runs/full/rerank.json
+make train-check                                                   # tests and lint
+```
+
+| File | What |
+|---|---|
+| `sjtl.py` | Reads 會意 (SJTL int8, SHA-256 pinned) |
+| `model.py` | The decoder in PyTorch; LoRA; the int8 round trip |
+| `data.py` | Vocabulary extension, the new tokens' first embeddings, sequences and batches |
+| `train.py` | One run: AdamW, warm-up and cosine, early stopping on dev loss |
+| `rerank.py` | Runs compared on the converter's dev candidates |
+
+Tokens: one per Han character, one per toned syllable of the dictionary, `<roman>` for letters no dictionary word covers, `<sep>` for a
+stretch of punctuation, digits or a line end (`crates/corpora/src/lm.rs` writes them, for training text and converter output alike). A
+sequence starts with `<bos>` when the text is Han-Lo (tsbp) and with `<han>` when it is Hanji only (iCorpus).
+
+Weights trained from 會意 are a derivative of it: CC BY-SA 4.0 with its attribution, not the code's Apache-2.0. `build/` is not
+committed.

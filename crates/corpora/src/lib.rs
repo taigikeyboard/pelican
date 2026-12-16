@@ -4,6 +4,7 @@
 
 pub mod hanji;
 pub mod icorpus;
+pub mod lm;
 pub mod tsbp;
 
 /// Which part of a corpus a document belongs to.

@@ -23,7 +23,7 @@ reference for the TaigiKeyboard engine, which keeps its own implementation
 | 5 | End-to-end evaluation: iCorpus split with exact readings (word choice) and tsbp with share-sampled readings (word + script); paired fixes / breaks test | Done |
 | 6 | Spike: stock 會意 forward pass in Rust → wasm (SIMD128), timed in desktop and phone browsers; sets the time budget, go / no-go for phases 7–10 | Done: fits on desktop, phases 7–10 go |
 | 7 | Word-level lattice: nodes are (span, hanzi, tl, script); k-best over them, candidates deduplicated by output text; oracle rate by sentence length | Done: ranking is the limit, not candidate recall |
-| 8 | Neural re-ranker training: 會意 continued on Taigi Han-Lo text, vocabulary extended with toned romanized syllables; full fine-tune vs LoRA vs a from-scratch small model | Pending |
+| 8 | Neural re-ranker training: 會意 continued on Taigi Han-Lo text, vocabulary extended with toned romanized syllables; full fine-tune vs LoRA vs a from-scratch small model | Done: full fine-tune (`full-1e-4`) goes to phase 9 |
 | 9 | Rust inference in `segmenter` (int8), parity with PyTorch on the int8 export, fusion tuned on dev, ship gate on dev then holdout | Pending |
 | 10 | Page: model loaded with the dictionary, Web Worker, CC BY-SA attribution | Pending |
 | — | `(hanzi, tl)` word bigram (iCorpus) and character n-gram rescoring — the previous phases 5–6; phase 7 found ranking to be the limit; re-decided after the phase 9 beam, which ranks with context itself | Re-decide |
@@ -392,6 +392,67 @@ oracle.rs`, printed by `make eval`):
   BopoMola splits them. tsbp use is authorized (USER 2026-12-13); a model
   trained for many epochs can still memorize passages, so early stopping
   on dev stays.
+
+Results 2026-12-17 (`crates/corpora/src/lm.rs`, `crates/lm-data`,
+`crates/eval/src/candidates.rs`, `train/`; how to run: `train/README.md`):
+
+- Text: tsbp train 1,374 articles / 1.50 M tokens, iCorpus train 1,795 /
+  0.53 M; dev 200 / 212 k and 260 / 79 k. Vocabulary 18,289, of which 7,911
+  are new. 216 train articles are left out because at least a fifth of their
+  long clauses (8 tokens or more) also stand in dev or holdout; 0.8 % of the
+  distinct long dev clauses remain in train.
+- Seed 1, AdamW, 4,096 tokens per step, on an Apple M4 with 16 GB. Dev loss
+  in nats per token (perplexity), lowest of each run:
+
+  | Run | Trained parameters | Both | tsbp | iCorpus | Minutes |
+  |---|---|---|---|---|---|
+  | `full-1e-4`: full fine-tune | 34.6 M | 3.62 (37) | 3.61 | 3.66 | 51 |
+  | `full-3e-4`: same, higher rate | 34.6 M | 3.65 (38) | 3.62 | 3.71 | 33 |
+  | `lora16`: LoRA rank 16 | 5.2 M | 3.99 (54) | 3.94 | 4.10 | 51 |
+  | `scratch-4x256`: 4 layers, width 256 | 7.9 M | 4.02 (56) | 3.96 | 4.19 | 16 |
+  | `scratch-4x256-30`: same, up to 30 epochs | 7.9 M | 3.97 (53) | 3.91 | 4.16 | 39 |
+  | `full-1e-4-tsbp`: full, tsbp only | 34.6 M | — | 3.60 | 5.15 | 38 |
+
+- Conversion, dev, exact sentences: the converter's 64 cheapest candidates
+  ranked by `cost − α·LL`, weights through int8, 2,000 sentences per set
+  (tsbp compares the shown text, script included):
+
+  | Set | Input | Converter | `full-1e-4`, top 8 | `full-1e-4`, top 64 | `scratch-4x256-30`, top 64 |
+  |---|---|---|---|---|---|
+  | Kautian | written | 20.9 | 26.4 | 37.8 | 35.6 |
+  | | toneless | 8.3 | 10.7 | 16.1 | 15.2 |
+  | | continuous | 6.2 | 8.0 | 13.5 | 12.6 |
+  | iCorpus | written | 25.9 | 41.8 | 57.2 | 54.0 |
+  | | toneless | 8.1 | 15.2 | 25.6 | 23.1 |
+  | | continuous | 7.2 | 13.8 | 23.3 | 21.1 |
+  | tsbp | written | 47.8 | 59.9 | 67.4 | 67.3 |
+  | | toneless | 30.2 | 40.0 | 47.2 | 47.4 |
+  | | continuous | 29.1 | 38.6 | 45.4 | 45.8 |
+
+- Picked: `full-1e-4`, α ≈ 1 (flat from 0.7 to 2). `full-3e-4` does not
+  differ from it in any set (paired p ≥ 0.11).
+- The small model is close. On tsbp it is level; on Kautian and iCorpus it
+  loses (top 64, every form p < 0.04). Three times the epochs barely helped,
+  so this size is at its limit on this text. At under a quarter of the
+  parameters it is the fallback if the phase 9 beam does not fit the time
+  budget. Sizes in between were not tried.
+- LoRA loses even to the small model in conversion (mean over sets and forms
+  33.4 % against 36.4 %, 500 sentences per set, top 64).
+- iCorpus stays in training: without it the mean falls from 37.9 % to 31.5 %
+  (same 500), Kautian hardly gains, and tsbp does not improve.
+- Limits: one seed; α was tuned on the sentences tested, so the p-values
+  describe and are no ship evidence; holdout was not scored.
+
+Changes to the plan above:
+
+- iCorpus sequences start with a new `<han>` token, tsbp's with `[BOS]`, so
+  Hanji-only news does not teach the model to write every word in Hanji.
+  Kautian and iCorpus are scored with `<han>`.
+- Punctuation, digits and line ends are one `<sep>` token. Hyphens are
+  dropped, in training text and converter output alike.
+- Runs are compared by re-ranking finished candidates, since the phase 9
+  search does not exist yet. These numbers are the baseline it has to beat.
+- No int8 file is exported; phase 9 defines it together with its reader.
 
 #### 9. Rust inference, fusion, ship gate
 

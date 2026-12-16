@@ -66,7 +66,7 @@ EVAL_DEPS := $(EXAMPLES_CACHE)
 endif
 
 # taigikeyboard/taigi-corpus commit that last changed icorpus_hanji.jsonl
-# (CC BY 4.0; evaluation only, never shipped).
+# (CC BY 4.0).
 ICORPUS_COMMIT := 7119fcc988cb6f9f5875d43cc8dc71c89e64b74a
 ICORPUS_CACHE := build/icorpus_hanji-$(ICORPUS_COMMIT).jsonl
 
@@ -75,7 +75,7 @@ ICORPUS := $(ICORPUS_CACHE)
 EVAL_DEPS += $(ICORPUS_CACHE)
 endif
 
-.PHONY: build index script fetch-dictionary eval compare wasm page bench huiyi serve test lint check-wasm-bindgen clean
+.PHONY: build index script fetch-dictionary eval compare lm-data train-check wasm page bench huiyi serve test lint check-wasm-bindgen clean
 
 build: index script wasm page bench
 
@@ -128,6 +128,16 @@ compare:
 		$(EVAL) compare $(BASE)/$$set-$(EVAL_SET)-rows.tsv $(NEW)/$$set-$(EVAL_SET)-rows.tsv || exit 1; \
 	done
 
+# Language model training (roadmap phase 8, train/README.md): its text, the
+# readings new tokens start from, and the scored dev candidates runs are
+# compared on (2,000 sentences per set, 64 candidates each).
+LM_DATA := build/lm/data
+
+lm-data: $(EVAL_DEPS) $(SCRIPT_DEPS) | build/index.tsv build/script.tsv
+	mkdir -p $(LM_DATA)
+	cargo run --release -q -p lm-data -- build/index.tsv $(TSBP) $(ICORPUS) $(LM_DATA)
+	$(EVAL) candidates build/index.tsv build/script.tsv $(EXAMPLES) $(ICORPUS) $(TSBP) 2000 64 $(LM_DATA)/candidates.tsv
+
 script: $(SCRIPT_DEPS) | build/index.tsv
 	mkdir -p dist
 	cargo run --release -q -p train-script -- build/index.tsv $(DICT_CSV) $(TSBP) build/script.tsv $(EVAL_SET)
@@ -175,6 +185,12 @@ lint: $(TSC) wasm
 
 clean:
 	rm -rf build dist
+
+# The training code's own tests and lint (Python; not on CI, which trains
+# nothing).
+train-check: $(HUIYI)
+	uv run --project train pytest -q train
+	uv run --project train ruff check train
 
 # 會意 SJ-SR-10-31M (BopoMola release sj-sr-10-31m, CC BY-SA 4.0): the stock
 # model of the neural phases (docs/roadmap.md). Not committed; downloaded

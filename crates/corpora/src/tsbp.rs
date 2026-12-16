@@ -20,18 +20,36 @@ pub const SPLIT_SALT: &str = "taigi-segmenter-script-2026-12-13";
 /// Where the donation footer starts; the text after it is not the article.
 const FOOTER: &str = "歡迎捐款贊助";
 
-/// One word of an article, or a break in the word sequence (punctuation, a
-/// URL, an all-capitals or foreign word, text no dictionary word covers).
+/// A dictionary word as written (Hanji, or the romanized text it was read
+/// from), the readings it may have with their shares (one reading with share
+/// 1 for a romanized word), and whether the author romanized it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Word {
+    pub surface: String,
+    pub readings: Vec<(String, f64)>,
+    pub romanized: bool,
+}
+
+/// A stretch of an article.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Piece {
+    Word(Word),
+    /// Hanji no dictionary word with a readable TL covers.
+    Hanji(String),
+    /// Letters that are no Taigi word: an all-capitals name, or romanization
+    /// no dictionary word covers.
+    Roman,
+    /// A hyphen that joins no two romanized words (`看--ê`).
+    Hyphen,
+    /// Punctuation, digits, a URL.
+    Other,
+}
+
+/// One word of an article, or a break in the word sequence: one or more
+/// neighbouring pieces that are no word.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
-    /// A word as written (Hanji, or the romanized text it was read from),
-    /// the readings it may have with their shares (one reading with share 1
-    /// for a romanized word), and whether the author romanized it.
-    Word {
-        surface: String,
-        readings: Vec<(String, f64)>,
-        romanized: bool,
-    },
+    Word(Word),
     Break,
 }
 
@@ -66,9 +84,28 @@ pub fn parse(jsonl: &str) -> Result<Vec<Article>, String> {
 
 /// The article's words in order, with breaks where the sequence is cut.
 pub fn items(text: &str, index: &Index, reader: &HanjiReader) -> Vec<Item> {
-    let text = text.split(FOOTER).next().unwrap_or("");
-    let chars: Vec<char> = text.chars().collect();
     let mut items = Vec::new();
+    for piece in pieces(text, index, reader) {
+        match piece {
+            Piece::Word(word) => items.push(Item::Word(word)),
+            _ if matches!(items.last(), Some(Item::Break)) => {}
+            _ => items.push(Item::Break),
+        }
+    }
+    items
+}
+
+/// The article without the donation footer.
+pub fn body(text: &str) -> &str {
+    text.split(FOOTER).next().unwrap_or("")
+}
+
+/// The article cut into words and everything between them, whitespace left
+/// out.
+pub fn pieces(text: &str, index: &Index, reader: &HanjiReader) -> Vec<Piece> {
+    let text = body(text);
+    let chars: Vec<char> = text.chars().collect();
+    let mut pieces = Vec::new();
     // Romanized words waiting to be read together, joined by spaces.
     let mut roman = String::new();
     let mut i = 0;
@@ -90,8 +127,8 @@ pub fn items(text: &str, index: &Index, reader: &HanjiReader) -> Vec<Item> {
             let capitals = word.chars().filter(|c| c.is_alphabetic()).count() > 1
                 && !word.chars().any(char::is_lowercase);
             if url || capitals {
-                flush_roman(&mut roman, index, &mut items);
-                push_break(&mut items);
+                flush_roman(&mut roman, index, &mut pieces);
+                pieces.push(if url { Piece::Other } else { Piece::Roman });
             } else {
                 if !roman.is_empty() {
                     roman.push(' ');
@@ -102,7 +139,7 @@ pub fn items(text: &str, index: &Index, reader: &HanjiReader) -> Vec<Item> {
         } else if c.is_whitespace() {
             i += 1;
         } else {
-            flush_roman(&mut roman, index, &mut items);
+            flush_roman(&mut roman, index, &mut pieces);
             if is_han(c) {
                 let end = run_end(&chars, i, |c| is_han(c) || is_attached_mark(c));
                 let run: Vec<char> = chars[i..end]
@@ -121,30 +158,34 @@ pub fn items(text: &str, index: &Index, reader: &HanjiReader) -> Vec<Item> {
                             parse_reading(tl).map(|s| (reading_key(&s), *share))
                         })
                         .collect();
-                    if readings.is_empty() {
-                        push_break(&mut items);
+                    pieces.push(if readings.is_empty() {
+                        Piece::Hanji(surface)
                     } else {
-                        items.push(Item::Word {
+                        Piece::Word(Word {
                             surface,
                             readings,
                             romanized: false,
-                        });
-                    }
+                        })
+                    });
                 }
                 i = end;
             } else {
-                push_break(&mut items);
+                pieces.push(if is_hyphen(c) {
+                    Piece::Hyphen
+                } else {
+                    Piece::Other
+                });
                 i += 1;
             }
         }
     }
-    flush_roman(&mut roman, index, &mut items);
-    items
+    flush_roman(&mut roman, index, &mut pieces);
+    pieces
 }
 
 /// Reads the pending romanized words as the converter would and appends
-/// them; text no dictionary word covers becomes a break.
-fn flush_roman(roman: &mut String, index: &Index, items: &mut Vec<Item>) {
+/// them.
+fn flush_roman(roman: &mut String, index: &Index, pieces: &mut Vec<Piece>) {
     if roman.is_empty() {
         return;
     }
@@ -167,25 +208,20 @@ fn flush_roman(roman: &mut String, index: &Index, items: &mut Vec<Item>) {
                     .find(|k| Some(*k) == written.as_ref())
                     .or(keys.first())
                     .cloned();
-                match key {
-                    Some(key) => items.push(Item::Word {
+                pieces.push(match key {
+                    Some(key) => Piece::Word(Word {
                         surface: token.surface.clone(),
                         readings: vec![(key, 1.0)],
                         romanized: true,
                     }),
-                    None => push_break(items),
-                }
+                    None => Piece::Roman,
+                });
             }
-            TokenKind::Roman | TokenKind::Other => push_break(items),
+            TokenKind::Roman => pieces.push(Piece::Roman),
+            TokenKind::Other => pieces.push(Piece::Other),
         }
     }
     roman.clear();
-}
-
-fn push_break(items: &mut Vec<Item>) {
-    if !matches!(items.last(), Some(Item::Break)) {
-        items.push(Item::Break);
-    }
 }
 
 fn run_end(chars: &[char], start: usize, class: impl Fn(char) -> bool) -> usize {
@@ -226,11 +262,11 @@ mod tests {
     }
 
     fn word(surface: &str, key: &str, romanized: bool) -> Item {
-        Item::Word {
+        Item::Word(Word {
             surface: surface.to_owned(),
             readings: vec![(key.to_owned(), 1.0)],
             romanized,
-        }
+        })
     }
 
     #[test]
