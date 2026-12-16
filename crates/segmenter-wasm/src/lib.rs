@@ -38,8 +38,7 @@ impl Converter {
     /// The text in Hàn-Lô lām as `{ text, tokens, edges, cost }` JSON
     /// (`segmenter::Analysis`).
     pub fn convert(&self, text: &str) -> Result<String, JsError> {
-        let mut analysis = segmenter::convert(&self.index, text);
-        segmenter::choose_scripts(&mut analysis, &self.scripts);
+        let analysis = segmenter::convert(&self.index, Some(&self.scripts), text);
         Ok(serde_json::to_string(&Output {
             text: analysis.text(),
             analysis: &analysis,

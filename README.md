@@ -106,6 +106,7 @@ release notes) — the ship gate of a change to the converter.
 | script | tsbp: words written in the author's script, all / romanized by the author / Hanji with one reading; a word is right when every output word overlapping it is in that script |
 | word boundaries | Precision / recall / F1 of the positions between words, in letters of the typed text, against the set's word cut (Kautian's word items, iCorpus's spaces, tsbp's dictionary cut) |
 | sentence boundaries | Sentences with every boundary right |
+| best of N | The ceiling of a re-ranker: share of sentences with an errorless text among the converter's N cheapest, and characters right in the best of them, by sentence length in syllables. tsbp compares the shown text, a Han character or a toned syllable, so it is stricter than "sentences exact" |
 
 Kautian is split by headword (every example of one headword lands in the
 same set; `crates/eval/src/corpus.rs`): **dev** (about 80%) and **holdout**

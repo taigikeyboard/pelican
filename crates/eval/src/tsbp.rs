@@ -13,8 +13,9 @@ use std::error::Error;
 use corpora::hanji::HanjiReader;
 use corpora::tsbp::{self, Item};
 use corpora::{Split, fnv1a};
-use segmenter::{ScriptModel, choose_scripts, is_han};
+use segmenter::{ScriptModel, is_han};
 
+use crate::oracle::{self, Oracle};
 use crate::report::{Rows, Texts, Totals};
 use crate::score::{self, Form, GoldWord};
 
@@ -31,7 +32,7 @@ pub fn run(
     let model = ScriptModel::from_tsv(&std::fs::read_to_string(script)?)?;
     let articles = tsbp::parse(&std::fs::read_to_string(tsbp_path)?)?;
 
-    let mut sentences: Vec<(String, Vec<(String, GoldWord)>)> = Vec::new();
+    let mut sentences: Vec<(String, Vec<GoldWord>)> = Vec::new();
     let mut scored_articles = 0;
     for article in &articles {
         if corpora::split_of(tsbp::SPLIT_SALT, &article.id) != set {
@@ -69,14 +70,18 @@ pub fn run(
     let mut out = Rows::create(rows)?;
     for form in Form::ALL {
         let mut total = Totals::default();
+        let mut oracle = Oracle::default();
         for (id, words) in &sentences {
-            let typed: Vec<&str> = words.iter().map(|(t, _)| t.as_str()).collect();
-            let input = form.input(&typed.join(" "));
-            let gold: Vec<GoldWord> = words.iter().map(|(_, g)| g.clone()).collect();
-            let mut analysis = segmenter::convert(&index, &input);
-            choose_scripts(&mut analysis, &model);
-            let scored = score::score_words(&gold, &analysis);
+            let typed: Vec<&str> = words.iter().map(|w| w.reading.as_str()).collect();
+            let written = typed.join(" ");
+            let input = form.input(&written);
+            let candidates = segmenter::n_best(&index, Some(&model), &input, oracle::CANDIDATES);
+            let scored = score::score_words(words, &candidates[0]);
             let exact = scored.han_lo_exact();
+            oracle.add(
+                &written,
+                candidates.iter().map(|c| score::shown_errors(words, c)),
+            );
             out.write(
                 form,
                 id,
@@ -84,26 +89,26 @@ pub fn run(
                 &scored.sentence,
                 Texts {
                     input: &input,
-                    output: &analysis.text(),
+                    output: &candidates[0].text(),
                     gold: &gold_text(words),
                 },
             )?;
             total.add(scored.sentence, exact, Some(scored.script));
         }
         total.print(form);
+        oracle.print();
     }
     out.finish()?;
     Ok(())
 }
 
-/// The reading to type for a word (a reading key, `tsit4-ma2`) and what
-/// the converter should give back.
+/// A word with the reading to type for it (a reading key, `tsit4-ma2`).
 fn typed_word(
     surface: &str,
     readings: &[(String, f64)],
     romanized: bool,
     draw: &mut Draw,
-) -> (String, GoldWord) {
+) -> GoldWord {
     // Drawn in key order, not index order: reordering the index (a
     // frequency tie broken differently) must not change what is typed, or
     // `compare` could not pair the runs.
@@ -120,20 +125,20 @@ fn typed_word(
         .or(readings.last())
         .map(|(k, _)| k.clone())
         .unwrap_or_default();
-    let gold = GoldWord {
+    GoldWord {
         letters: score::letters(&key),
+        reading: key,
         hanji: (!romanized).then(|| surface.chars().filter(|&c| is_han(c)).collect()),
         single_reading: !romanized && readings.len() == 1,
-    };
-    (key, gold)
+    }
 }
 
 /// The gold sentence: Hanji words as written, romanized ones as their
 /// reading key, one space between romanized neighbours.
-fn gold_text(words: &[(String, GoldWord)]) -> String {
+fn gold_text(words: &[GoldWord]) -> String {
     let mut text = String::new();
     let mut previous_roman = false;
-    for (key, gold) in words {
+    for gold in words {
         match &gold.hanji {
             Some(hanji) => {
                 text.push_str(hanji);
@@ -143,7 +148,7 @@ fn gold_text(words: &[(String, GoldWord)]) -> String {
                 if previous_roman {
                     text.push(' ');
                 }
-                text.push_str(key);
+                text.push_str(&gold.reading);
                 previous_roman = true;
             }
         }

@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::romanization::parse_reading;
+use crate::romanization::{parse_reading, reading_key};
 
 /// One dictionary word.
 #[derive(Debug, Clone, PartialEq)]
@@ -16,6 +16,8 @@ pub struct Entry {
     pub tl: String,
     /// One tone (1–9) per syllable.
     pub tones: Vec<u8>,
+    /// `reading_key` of `tl`: what the script counts are keyed by.
+    pub reading_key: String,
     pub frequency: u64,
 }
 
@@ -106,6 +108,7 @@ impl Index {
             hanzi: hanzi.to_owned(),
             tl: tl.to_owned(),
             tones: syllables.iter().map(|s| s.tone.unwrap_or(1)).collect(),
+            reading_key: reading_key(&syllables),
             frequency,
         });
     }

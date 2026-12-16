@@ -11,7 +11,7 @@ fn main() {
     let tsv = std::fs::read_to_string(path).expect("read index");
     let index = segmenter::Index::from_tsv(&tsv).expect("parse index");
     for text in texts {
-        let analysis = segmenter::convert(&index, text);
+        let analysis = segmenter::convert(&index, None, text);
         let words: Vec<String> = analysis
             .tokens
             .iter()

@@ -148,7 +148,7 @@ fn flush_roman(roman: &mut String, index: &Index, items: &mut Vec<Item>) {
     if roman.is_empty() {
         return;
     }
-    for token in convert(index, roman).tokens {
+    for token in convert(index, None, roman).tokens {
         match token.kind {
             TokenKind::Space => {}
             TokenKind::Word => {
@@ -276,7 +276,10 @@ mod tests {
         let tsv = "尚\tsiōnn\t10\n箱\tsionn\t10\n";
         let index = Index::from_tsv(tsv).unwrap();
         let reader = HanjiReader::from_index_tsv(tsv);
-        assert_eq!(convert(&index, "sionn").tokens[0].candidates[0].hanzi, "尚");
+        assert_eq!(
+            convert(&index, None, "sionn").tokens[0].candidates[0].hanzi,
+            "尚"
+        );
         // Each alone: a stretch with any tone mark is read tone for tone by
         // the converter already; only a toneless stretch needs the spelling.
         // trace: `sionn` parses to sionn1 (unmarked = tone 1) → 箱's reading;

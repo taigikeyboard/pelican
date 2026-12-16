@@ -10,8 +10,9 @@ use corpora::{Split, icorpus};
 use segmenter::is_han;
 
 use crate::corpus;
+use crate::oracle::{self, Oracle};
 use crate::report::{Rows, Texts, Totals};
-use crate::score::{self, Form, GoldWord};
+use crate::score::{self, Form, GoldWord, Sentence};
 
 /// Salt of the article split; fixed for good.
 pub const SPLIT_SALT: &str = "taigi-segmenter-icorpus-2026-12-13";
@@ -63,27 +64,35 @@ pub fn run(
     let mut out = Rows::create(rows)?;
     for form in Form::ALL {
         let mut total = Totals::default();
+        let mut oracle = Oracle::default();
         for (id, line) in &lines {
             let tl: Vec<&str> = line.iter().map(|w| w.tl.as_str()).collect();
-            let input = form.input(&tl.join(" "));
+            let written = tl.join(" ");
+            let input = form.input(&written);
             let gold: Vec<GoldWord> = line.iter().map(gold_word).collect();
-            let analysis = segmenter::convert(&index, &input);
-            let scored = score::score_words(&gold, &analysis);
-            let exact = scored.sentence.hanji_exact();
+            let candidates = segmenter::n_best(&index, None, &input, oracle::CANDIDATES);
+            let mut scored: Vec<_> = candidates
+                .iter()
+                .map(|c| score::score_words(&gold, c).sentence)
+                .collect();
+            oracle.add(&written, scored.iter().map(Sentence::hanji));
+            let sentence = scored.swap_remove(0);
+            let exact = sentence.hanji_exact();
             out.write(
                 form,
                 id,
                 exact,
-                &scored.sentence,
+                &sentence,
                 Texts {
                     input: &input,
-                    output: &analysis.text(),
+                    output: &candidates[0].text(),
                     gold: &line_hanji(line),
                 },
             )?;
-            total.add(scored.sentence, exact, None);
+            total.add(sentence, exact, None);
         }
         total.print(form);
+        oracle.print();
     }
     out.finish()?;
     Ok(())
@@ -104,6 +113,7 @@ fn gold_word(w: &icorpus::Word) -> GoldWord {
     };
     GoldWord {
         letters: score::letters(&w.tl),
+        reading: w.tl.clone(),
         hanji: (!hanji.is_empty()).then_some(hanji),
         single_reading: false,
     }

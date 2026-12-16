@@ -14,7 +14,8 @@ use std::collections::BTreeSet;
 use std::ops::AddAssign;
 
 use segmenter::{
-    Analysis, Token, TokenKind, is_attached_mark, is_han, is_hyphen, is_roman_letter, is_tone_mark,
+    Conversion, Token, TokenKind, is_attached_mark, is_han, is_hyphen, is_roman_letter,
+    is_tone_mark, parse_reading, reading_key,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -81,11 +82,54 @@ fn strip_tone_digits(text: &str) -> String {
 pub struct GoldWord {
     /// Letters of its reading (`letters`): where it sits in any typed form.
     pub letters: usize,
+    /// Its reading, as typed in the written form (`tsit4-ma2`).
+    pub reading: String,
     /// Its Han characters, or `None` when the author wrote it romanized.
     pub hanji: Option<String>,
     /// A Hanji word with one dictionary reading: its script is decided by
     /// the word alone (reported apart from the ambiguous ones).
     pub single_reading: bool,
+}
+
+/// The text a reader sees, cut into units: a Han character, or a syllable
+/// with its tone for a romanized word.
+fn units<'a>(words: impl Iterator<Item = (Option<&'a str>, &'a str)>) -> Vec<String> {
+    let mut units = Vec::new();
+    for (hanji, reading) in words {
+        match hanji {
+            Some(hanji) => units.extend(hanji.chars().filter(|&c| is_han(c)).map(String::from)),
+            None => match parse_reading(reading) {
+                Some(syllables) => {
+                    units.extend(syllables.chunks(1).map(reading_key));
+                }
+                None => units.push(reading.to_owned()),
+            },
+        }
+    }
+    units
+}
+
+/// Units in the gold text, and the edit distance of `output` from it. Unlike
+/// `score_words`, which scores the chosen word's Hanji whatever its script
+/// and takes any romanization of a romanized word, this compares what is
+/// shown: `ê` for `ē`, or `ê` for 的, is an error.
+pub fn shown_errors(gold: &[GoldWord], output: &Conversion) -> (usize, usize) {
+    let gold = units(
+        gold.iter()
+            .map(|w| (w.hanji.as_deref(), w.reading.as_str())),
+    );
+    let shown = units(
+        output
+            .tokens
+            .iter()
+            .filter_map(|t| match (t.kind, t.candidates.first()) {
+                (TokenKind::Word, Some(c)) if t.romanized => Some((None, c.tl.as_str())),
+                (TokenKind::Word, Some(c)) => Some((Some(c.hanzi.as_str()), "")),
+                (TokenKind::Roman, _) => Some((None, t.surface.as_str())),
+                _ => None,
+            }),
+    );
+    (gold.len(), edit_distance(&shown, &gold).0)
 }
 
 /// Script choice on gold words: (right, total) per class. A word counts as
@@ -124,18 +168,18 @@ impl WordSentence {
     }
 }
 
-/// Scores `analysis` against gold words aligned by letter offsets.
+/// Scores `output` against gold words aligned by letter offsets.
 ///
 /// - Hanji: the Han characters of the gold Hanji words against those of the
 ///   words the converter chose (each token's first candidate, whatever
-///   script `choose_scripts` gave it), output words inside a stretch of
+///   script it is written in), output words inside a stretch of
 ///   gold romanized words left out — the author gave no Hanji to compare
 ///   with.
 /// - Boundaries: gold word ends against output token ends, in letters.
 /// - Script: per gold word, whether every output token overlapping its
 ///   letters is in the author's script. Segmentation alone never makes a
 ///   script error (一種 as one token for 一 + 種 is right).
-pub fn score_words(gold: &[GoldWord], analysis: &Analysis) -> WordSentence {
+pub fn score_words(gold: &[GoldWord], output: &Conversion) -> WordSentence {
     let mut offset = 0;
     let gold_spans: Vec<(usize, usize, &GoldWord)> = gold
         .iter()
@@ -148,7 +192,7 @@ pub fn score_words(gold: &[GoldWord], analysis: &Analysis) -> WordSentence {
         .collect();
     let gold_total = offset;
     let mut offset = 0;
-    let output_spans: Vec<(usize, usize, &Token)> = analysis
+    let output_spans: Vec<(usize, usize, &Token)> = output
         .tokens
         .iter()
         .filter(|t| matches!(t.kind, TokenKind::Word | TokenKind::Roman))
@@ -269,6 +313,11 @@ pub struct Sentence {
 }
 
 impl Sentence {
+    /// Expected Han characters and errors.
+    pub fn hanji(&self) -> (usize, usize) {
+        (self.counts.hanji, self.counts.hanji_errors)
+    }
+
     pub fn hanji_exact(&self) -> bool {
         self.counts.hanji_errors == 0
     }
@@ -278,14 +327,14 @@ impl Sentence {
     }
 }
 
-pub fn score(gold_hanji: &str, gold_tailo: &str, analysis: &Analysis) -> Sentence {
+pub fn score(gold_hanji: &str, gold_tailo: &str, output: &Conversion) -> Sentence {
     let gold: Vec<char> = gold_hanji.chars().filter(|&c| is_han(c)).collect();
-    let output: Vec<char> = analysis.text().chars().filter(|&c| is_han(c)).collect();
-    let (hanji_errors, substitutions) = edit_distance(&output, &gold);
+    let output_hanji: Vec<char> = output.text().chars().filter(|&c| is_han(c)).collect();
+    let (hanji_errors, substitutions) = edit_distance(&output_hanji, &gold);
 
     let gold_boundaries = boundaries(gold_tailo.split_whitespace());
     let output_boundaries = boundaries(
-        analysis
+        output
             .tokens
             .iter()
             .filter(|t| matches!(t.kind, TokenKind::Word | TokenKind::Roman))
@@ -328,7 +377,7 @@ fn boundaries<'a>(words: impl Iterator<Item = &'a str>) -> BTreeSet<usize> {
 
 /// Levenshtein distance from `output` to `gold`, with the substituted
 /// `(output, gold)` pairs of one cheapest alignment.
-fn edit_distance(output: &[char], gold: &[char]) -> (usize, Vec<(char, char)>) {
+fn edit_distance<T: Clone + PartialEq>(output: &[T], gold: &[T]) -> (usize, Vec<(T, T)>) {
     let (n, m) = (output.len(), gold.len());
     let mut d = vec![vec![0usize; m + 1]; n + 1];
     for (i, row) in d.iter_mut().enumerate() {
@@ -349,7 +398,7 @@ fn edit_distance(output: &[char], gold: &[char]) -> (usize, Vec<(char, char)>) {
         let same = output[i - 1] == gold[j - 1];
         if d[i][j] == d[i - 1][j - 1] + usize::from(!same) {
             if !same {
-                substitutions.push((output[i - 1], gold[j - 1]));
+                substitutions.push((output[i - 1].clone(), gold[j - 1].clone()));
             }
             i -= 1;
             j -= 1;
@@ -367,6 +416,10 @@ fn edit_distance(output: &[char], gold: &[char]) -> (usize, Vec<(char, char)>) {
 mod tests {
     use super::*;
     use segmenter::Index;
+
+    fn convert(index: &Index, text: &str) -> Conversion {
+        segmenter::n_best(index, None, text, 1).remove(0)
+    }
 
     #[test]
     fn forms_strip_tones_then_separators() {
@@ -389,12 +442,13 @@ mod tests {
         let index = Index::from_tsv("我\tguá\t10\n欲\tbeh\t10\n去\tkhì\t10\n").unwrap();
         let word = |letters, hanji: Option<&str>| GoldWord {
             letters,
+            reading: String::new(),
             hanji: hanji.map(str::to_owned),
             single_reading: true,
         };
         // The author wrote 我 beh 去.
         let gold = [word(3, Some("我")), word(3, None), word(3, Some("去"))];
-        let analysis = segmenter::convert(&index, "guabehkhi");
+        let analysis = convert(&index, "guabehkhi");
         let scored = score_words(&gold, &analysis);
         // trace: output 我|欲|去 at letters [0,3) [3,6) [6,9); 欲 lies inside
         // the gold romanized beh → Hanji 我去 vs 我去, no error. Script: beh
@@ -412,6 +466,7 @@ mod tests {
     fn gold(letters: usize, hanji: Option<&str>) -> GoldWord {
         GoldWord {
             letters,
+            reading: String::new(),
             hanji: hanji.map(str::to_owned),
             single_reading: false,
         }
@@ -422,7 +477,7 @@ mod tests {
         let index = Index::from_tsv("一種\ttsi̍t-tsióng\t10\n一\ttsi̍t\t1\n種\ttsióng\t1\n").unwrap();
         // trace: gold 一 [0,4) + 種 [4,10); output one token 一種 [0,10),
         // Hanji like both gold words → script 2 of 2, Han-Lo exact.
-        let analysis = segmenter::convert(&index, "tsittsiong");
+        let analysis = convert(&index, "tsittsiong");
         let scored = score_words(&[gold(4, Some("一")), gold(6, Some("種"))], &analysis);
         assert_eq!(scored.script.all, (2, 2));
         assert!(scored.han_lo_exact());
@@ -434,11 +489,31 @@ mod tests {
         // trace: gold khah [0,4) + su [4,6), both romanized → one stretch
         // [0,6); output 較輸 [0,6) lies inside it → no Hanji on either side.
         // Its script (Hanji) is wrong for both words.
-        let analysis = segmenter::convert(&index, "khahsu");
+        let analysis = convert(&index, "khahsu");
         let scored = score_words(&[gold(4, None), gold(2, None)], &analysis);
         assert_eq!(scored.sentence.counts.hanji, 0);
         assert_eq!(scored.sentence.counts.hanji_errors, 0);
         assert_eq!(scored.script.romanized, (0, 2));
+    }
+
+    #[test]
+    fn shown_errors_compare_the_script_and_the_reading() {
+        let index = Index::from_tsv("的\tê\t900\n會\tē\t90\n食飯\ttsia̍h-pn̄g\t10\n").unwrap();
+        let scripts = segmenter::ScriptModel::from_tsv("e5\t900\t10\t0\n").unwrap();
+        let output = segmenter::n_best(&index, Some(&scripts), "e tsiahpng", 1).remove(0);
+        let word = |reading: &str, hanji: Option<&str>| GoldWord {
+            reading: reading.to_owned(),
+            ..gold(letters(reading), hanji)
+        };
+        let rest = word("tsiah8-png7", Some("食飯"));
+        // trace: the output is `ê食飯`, three units.
+        for (first, errors) in [
+            (word("e5", None), 0),
+            (word("e7", None), 1),
+            (word("e5", Some("的")), 1),
+        ] {
+            assert_eq!(shown_errors(&[first, rest.clone()], &output), (3, errors));
+        }
     }
 
     #[test]
@@ -449,7 +524,7 @@ mod tests {
             (1, vec![('卜', '欲')])
         );
         assert_eq!(edit_distance(&chars("我去"), &chars("我欲去")), (1, vec![]));
-        assert_eq!(edit_distance(&[], &[]), (0, vec![]));
+        assert_eq!(edit_distance::<char>(&[], &[]), (0, vec![]));
     }
 
     #[test]
@@ -466,7 +541,7 @@ mod tests {
     fn scores_hanji_and_boundaries_of_a_conversion() {
         let index = Index::from_tsv("我\tguá\t10\n卜\tbeh\t10\n食飯\ttsia̍h-pn̄g\t10\n").unwrap();
         let tailo = "Guá beh tsia̍h-pn̄g.";
-        let analysis = segmenter::convert(&index, &Form::Continuous.input(tailo));
+        let analysis = convert(&index, &Form::Continuous.input(tailo));
         let sentence = score("我欲食飯。", tailo, &analysis);
         // trace: output 我卜食飯 vs gold 我欲食飯 → one substitution;
         // gold boundaries {3, 6}; output words guá|beh|tsiahpng → {3, 6}.

@@ -13,15 +13,21 @@
 //!   key-correction penalty, `converter/key_corrector.cc`);
 //! - a syllable or letter no word covers stays romanized, at a cost above
 //!   any word;
-//! - Viterbi picks the cheapest path.
+//! - each word can be written in Hanji or, given a `ScriptModel`, in
+//!   romanization (Hàn-Lô lām), the script published text uses less at a
+//!   cost;
+//! - the cheapest path wins (`convert`), or the `n` cheapest with different
+//!   texts (`n_best`).
 //!
 //! Everything else in the text (punctuation, Hanji, digits) passes through.
-//! `choose_scripts` then writes each word in Hanji or romanization.
 
 mod index;
+mod n_best;
 mod romanization;
 mod script;
 mod script_choice;
+
+use std::collections::HashSet;
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -73,11 +79,11 @@ pub struct Token {
     /// The typed text the token covers.
     pub surface: String,
     pub kind: TokenKind,
-    /// Every word reading as `surface`, cheapest first; the first is the
-    /// one on the best path. Empty unless `kind` is `Word`.
+    /// Every word reading as `surface`: the one on the path, then the
+    /// others, cheapest first. Empty unless `kind` is `Word`.
     pub candidates: Vec<Candidate>,
-    /// Whether the word is written in romanization (Hàn-Lô lām,
-    /// `choose_scripts`); its text is then the first candidate's TL.
+    /// Whether the word is written in romanization (Hàn-Lô lām); its text
+    /// is then the first candidate's TL.
     pub romanized: bool,
 }
 
@@ -102,6 +108,14 @@ pub struct Analysis {
     pub tokens: Vec<Token>,
     pub edges: Vec<Edge>,
     /// Total cost of the best path.
+    pub cost: f64,
+}
+
+/// One way to write the whole text (`n_best`). A word token carries only the
+/// word on the path as its candidate: a common syllable has over 200 others.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Conversion {
+    pub tokens: Vec<Token>,
     pub cost: f64,
 }
 
@@ -132,55 +146,62 @@ impl Token {
 }
 
 impl Analysis {
-    /// The converted text, spaced as Han-Lo text writes it (`tī 台北 kap lí`):
-    /// Hanji touches its neighbours; two neighbouring romanized words keep a
-    /// typed hyphen run (`khì--ah`, `xyz-qqq`) and are otherwise joined by
-    /// one space, typed or not; a typed space after half-width punctuation
-    /// stays before a romanized word (`ê, beh`).
+    /// The converted text (`text`).
     pub fn text(&self) -> String {
-        let mut text = String::new();
-        let mut previous: Option<&Token> = None;
-        let mut separator: Option<&str> = None;
-        for token in &self.tokens {
-            if token.kind == TokenKind::Space {
-                separator = Some(&token.surface);
-                continue;
-            }
-            if token.is_roman_text() {
-                match previous {
-                    Some(p) if p.is_roman_text() => {
-                        let hyphens: String = separator
-                            .unwrap_or("")
-                            .chars()
-                            .filter(|&c| is_hyphen(c))
-                            .collect();
-                        text.push_str(if hyphens.is_empty() { " " } else { &hyphens });
-                    }
-                    Some(p)
-                        if p.kind == TokenKind::Other
-                            && p.surface.ends_with(|c: char| c.is_ascii_punctuation())
-                            && separator.is_some_and(|s| s.contains(char::is_whitespace)) =>
-                    {
-                        text.push(' ');
-                    }
-                    _ => {}
-                }
-            }
-            text.push_str(token.text());
-            previous = Some(token);
-            separator = None;
-        }
-        text
+        text(&self.tokens)
     }
 }
 
-/// Writes each word of `analysis` in the script `model` picks for its
-/// reading. Word choice and segmentation stay as `convert` left them.
-pub fn choose_scripts(analysis: &mut Analysis, model: &ScriptModel) {
-    for token in &mut analysis.tokens {
-        if let Some(syllables) = token.candidates.first().and_then(|c| parse_reading(&c.tl)) {
-            token.romanized = model.romanize(&reading_key(&syllables));
+impl Conversion {
+    /// The converted text (`text`).
+    pub fn text(&self) -> String {
+        text(&self.tokens)
+    }
+}
+
+/// The converted text, spaced as Han-Lo text writes it (`tī 台北 kap lí`):
+/// Hanji touches its neighbours; two neighbouring romanized words are joined
+/// by `roman_joint`; a typed space after half-width punctuation stays before
+/// a romanized word (`ê, beh`).
+fn text(tokens: &[Token]) -> String {
+    let mut text = String::new();
+    let mut previous: Option<&Token> = None;
+    let mut separator: Option<&str> = None;
+    for token in tokens {
+        if token.kind == TokenKind::Space {
+            separator = Some(&token.surface);
+            continue;
         }
+        if token.is_roman_text() {
+            match previous {
+                Some(p) if p.is_roman_text() => {
+                    text.push_str(&roman_joint(separator.unwrap_or("").chars()));
+                }
+                Some(p)
+                    if p.kind == TokenKind::Other
+                        && p.surface.ends_with(|c: char| c.is_ascii_punctuation())
+                        && separator.is_some_and(|s| s.contains(char::is_whitespace)) =>
+                {
+                    text.push(' ');
+                }
+                _ => {}
+            }
+        }
+        text.push_str(token.text());
+        previous = Some(token);
+        separator = None;
+    }
+    text
+}
+
+/// What joins two neighbouring romanized words: the hyphens typed between
+/// them (`khì--ah`, `xyz-qqq`), else one space, typed or not.
+fn roman_joint(separator: impl Iterator<Item = char>) -> String {
+    let hyphens: String = separator.filter(|&c| is_hyphen(c)).collect();
+    if hyphens.is_empty() {
+        " ".to_owned()
+    } else {
+        hyphens
     }
 }
 
@@ -193,35 +214,224 @@ fn starts_syllable(c: char) -> bool {
     is_roman_letter(c) && !is_attached_mark(c)
 }
 
-/// Converts `text`. Never fails: whatever no word covers comes back as typed.
-pub fn convert(index: &Index, text: &str) -> Analysis {
+/// Converts `text`: the cheapest path, and the lattice it was picked from.
+/// With `scripts` each word is written in the script the model finds likelier
+/// for its reading; without, in Hanji. Never fails: whatever no word covers
+/// comes back as typed.
+pub fn convert(index: &Index, scripts: Option<&ScriptModel>, text: &str) -> Analysis {
     let chars: Vec<char> = text.chars().collect();
-    let mut analysis = Analysis::default();
+    let mut segments = segments(index, scripts, &chars, 1);
+    let picks = vec![0; segments.len()];
+    let tokens = tokens(&chars, &segments, &picks, true);
+    let mut analysis = Analysis {
+        tokens,
+        ..Analysis::default()
+    };
+    for segment in &mut segments {
+        if let Segment::Run { edges, paths } = segment {
+            analysis.cost += paths[0].cost;
+            for step in &paths[0].steps {
+                edges[step.edge].edge.best = true;
+            }
+            analysis.edges.extend(edges.drain(..).map(|e| e.edge));
+        }
+    }
+    analysis
+}
+
+/// The cheapest conversions of `text` whose texts differ, at most `n`,
+/// cheapest first; the first is `convert`'s. A word costs its frequency and,
+/// with `scripts`, how much rarer its script is than the reading's likelier
+/// one. A text may be missed where passed-through Hanji, or a Hanji column
+/// in Latin letters, lets two different picks of a run look alike.
+pub fn n_best(
+    index: &Index,
+    scripts: Option<&ScriptModel>,
+    text: &str,
+    n: usize,
+) -> Vec<Conversion> {
+    let chars: Vec<char> = text.chars().collect();
+    let segments = segments(index, scripts, &chars, n);
+    // Per segment which path is taken, over all segments so far.
+    let mut picks: Vec<(f64, Vec<usize>)> = vec![(0.0, Vec::new())];
+    for segment in &segments {
+        let costs: Vec<f64> = match segment {
+            Segment::Fixed(_) => vec![0.0],
+            Segment::Run { paths, .. } => paths.iter().map(|p| p.cost).collect(),
+        };
+        let mut longer: Vec<(f64, usize, usize)> = Vec::new();
+        for (i, (cost, _)) in picks.iter().enumerate() {
+            longer.extend(costs.iter().enumerate().map(|(j, c)| (cost + c, i, j)));
+        }
+        longer.sort_by(|a, b| a.0.total_cmp(&b.0));
+        longer.truncate(n);
+        picks = longer
+            .into_iter()
+            .map(|(cost, i, j)| {
+                let mut path = picks[i].1.clone();
+                path.push(j);
+                (cost, path)
+            })
+            .collect();
+    }
+    let mut texts = HashSet::new();
+    picks
+        .into_iter()
+        .map(|(cost, picks)| Conversion {
+            tokens: tokens(&chars, &segments, &picks, false),
+            cost,
+        })
+        .filter(|c| texts.insert(c.text()))
+        .take(n)
+        .collect()
+}
+
+/// How a path writes an edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Written {
+    /// The edge's n-th word, in Hanji.
+    Hanji(usize),
+    /// The edge's n-th word, in its TL.
+    Romanized(usize),
+    /// Romanization no word covers.
+    AsTyped,
+}
+
+impl Written {
+    fn is_roman_text(self) -> bool {
+        !matches!(self, Written::Hanji(_))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Choice {
+    cost: f64,
+    written: Written,
+}
+
+/// A lattice edge with every word for its span and every way to write it,
+/// both cheapest first.
+struct LatticeEdge {
+    edge: Edge,
+    words: Vec<Candidate>,
+    choices: Vec<Choice>,
+}
+
+impl LatticeEdge {
+    fn as_typed(edge: Edge) -> Self {
+        LatticeEdge {
+            choices: vec![Choice {
+                cost: edge.cost,
+                written: Written::AsTyped,
+            }],
+            edge,
+            words: Vec::new(),
+        }
+    }
+
+    fn text(&self, written: Written) -> &str {
+        match written {
+            Written::Hanji(i) => &self.words[i].hanzi,
+            Written::Romanized(i) => &self.words[i].tl,
+            Written::AsTyped => &self.edge.surface,
+        }
+    }
+}
+
+/// A stretch of the text: passed through, or a romanized run with its
+/// cheapest paths.
+enum Segment {
+    Fixed(Token),
+    Run {
+        edges: Vec<LatticeEdge>,
+        paths: Vec<n_best::Path>,
+    },
+}
+
+fn segments(
+    index: &Index,
+    scripts: Option<&ScriptModel>,
+    chars: &[char],
+    n: usize,
+) -> Vec<Segment> {
+    let mut segments = Vec::new();
     let mut start = 0;
     while start < chars.len() {
         let c = chars[start];
         let end = if starts_syllable(c) {
-            let end = roman_run_end(&chars, start);
-            convert_run(index, &chars, start, end, &mut analysis);
+            let end = roman_run_end(chars, start);
+            let run = &chars[start..end];
+            let edges = lattice(index, scripts, run, start);
+            segments.push(Segment::Run {
+                paths: n_best::n_best(run, start, &edges, n),
+                edges,
+            });
             end
         } else {
             let (end, kind) = if is_separator(c) {
-                (run_end(&chars, start, is_separator), TokenKind::Space)
+                (run_end(chars, start, is_separator), TokenKind::Space)
             } else if is_digit(c) {
-                (run_end(&chars, start, is_digit), TokenKind::Other)
+                (run_end(chars, start, is_digit), TokenKind::Other)
             } else {
                 (
-                    run_end(&chars, start + 1, is_attached_mark),
+                    run_end(chars, start + 1, is_attached_mark),
                     TokenKind::Other,
                 )
             };
             let surface = chars[start..end].iter().collect();
-            analysis.tokens.push(Token::new(surface, kind));
+            segments.push(Segment::Fixed(Token::new(surface, kind)));
             end
         };
         start = end;
     }
-    analysis
+    segments
+}
+
+/// The text's tokens with each segment on its path `picks` names; `others`
+/// adds each word's other candidates.
+fn tokens(chars: &[char], segments: &[Segment], picks: &[usize], others: bool) -> Vec<Token> {
+    let mut tokens: Vec<Token> = Vec::new();
+    for (segment, &pick) in segments.iter().zip(picks) {
+        match segment {
+            Segment::Fixed(token) => tokens.push(token.clone()),
+            Segment::Run { edges, paths } => {
+                let mut previous_end = None;
+                for step in &paths[pick].steps {
+                    let e = &edges[step.edge];
+                    if let Some(end) = previous_end.filter(|&end| end < e.edge.start) {
+                        let separators = chars[end..e.edge.start].iter().collect();
+                        tokens.push(Token::new(separators, TokenKind::Space));
+                    }
+                    previous_end = Some(e.edge.end);
+                    push_edge(&mut tokens, e, e.choices[step.choice].written, others);
+                }
+            }
+        }
+    }
+    tokens
+}
+
+fn push_edge(tokens: &mut Vec<Token>, e: &LatticeEdge, written: Written, others: bool) {
+    match (written, tokens.last_mut()) {
+        (Written::AsTyped, Some(t)) if t.kind == TokenKind::Roman => {
+            t.surface.push_str(&e.edge.surface);
+        }
+        (Written::AsTyped, _) => {
+            tokens.push(Token::new(e.edge.surface.clone(), TokenKind::Roman));
+        }
+        (Written::Hanji(word) | Written::Romanized(word), _) => {
+            let mut candidates = vec![e.words[word].clone()];
+            if others {
+                candidates.extend(e.words[..word].iter().chain(&e.words[word + 1..]).cloned());
+            }
+            tokens.push(Token {
+                surface: e.edge.surface.clone(),
+                kind: TokenKind::Word,
+                candidates,
+                romanized: written.is_roman_text(),
+            });
+        }
+    }
 }
 
 fn run_end(chars: &[char], start: usize, class: impl Fn(char) -> bool) -> usize {
@@ -258,63 +468,14 @@ struct SyllableSpan {
     known: bool,
 }
 
-/// A lattice edge with every word for its span, cheapest first.
-type ScoredEdge = (Edge, Vec<Candidate>);
-
-/// Converts one romanized run `chars[run_start..run_end]`, appending its
-/// tokens and edges.
-fn convert_run(
-    index: &Index,
-    chars: &[char],
-    run_start: usize,
-    run_end: usize,
-    analysis: &mut Analysis,
-) {
-    let run = &chars[run_start..run_end];
-    let mut edges = lattice(index, run, run_start);
-    let (cost, path) = best_path(run, run_start, &edges);
-    analysis.cost += cost;
-
-    let mut p = run_start;
-    for step in path {
-        match step {
-            None => {
-                let separator = chars[p];
-                match analysis.tokens.last_mut() {
-                    Some(t) if t.kind == TokenKind::Space => t.surface.push(separator),
-                    _ => analysis
-                        .tokens
-                        .push(Token::new(separator.to_string(), TokenKind::Space)),
-                }
-                p += 1;
-            }
-            Some(i) => {
-                let (e, candidates) = &mut edges[i];
-                e.best = true;
-                p = e.end;
-                match (e.word.is_some(), analysis.tokens.last_mut()) {
-                    (false, Some(t)) if t.kind == TokenKind::Roman => {
-                        t.surface.push_str(&e.surface);
-                    }
-                    (false, _) => analysis
-                        .tokens
-                        .push(Token::new(e.surface.clone(), TokenKind::Roman)),
-                    (true, _) => analysis.tokens.push(Token {
-                        surface: e.surface.clone(),
-                        kind: TokenKind::Word,
-                        candidates: std::mem::take(candidates),
-                        romanized: false,
-                    }),
-                }
-            }
-        }
-    }
-    analysis.edges.extend(edges.into_iter().map(|(e, _)| e));
-}
-
 /// Every edge of the run's lattice: dictionary words over chains of known
 /// syllables, and romanized edges that keep every position reachable.
-fn lattice(index: &Index, run: &[char], run_start: usize) -> Vec<ScoredEdge> {
+fn lattice(
+    index: &Index,
+    scripts: Option<&ScriptModel>,
+    run: &[char],
+    run_start: usize,
+) -> Vec<LatticeEdge> {
     // In a run that writes tones anywhere, an unmarked syllable is tone 1 or
     // 4, as in a dictionary reading; in a toneless run it matches any tone.
     // Tone marks are looked for after NFD: `á` is usually one precomposed
@@ -324,7 +485,7 @@ fn lattice(index: &Index, run: &[char], run_start: usize) -> Vec<ScoredEdge> {
         .any(|&c| c.is_ascii_digit() || std::iter::once(c).nfd().any(is_tone_mark));
     let syllables = syllable_spans(index, run, toned);
     let word_base_cost = ((index.total_frequency() + 1) as f64).ln();
-    let mut edges: Vec<ScoredEdge> = Vec::new();
+    let mut edges: Vec<LatticeEdge> = Vec::new();
 
     for (start, spans) in syllables.iter().enumerate() {
         // Words: chains of known syllables whose joined key is in the index.
@@ -351,18 +512,19 @@ fn lattice(index: &Index, run: &[char], run_start: usize) -> Vec<ScoredEdge> {
                     .collect();
                 // Stable: equal costs keep the index's frequency order.
                 scored.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let candidates: Vec<Candidate> = scored
+                let words: Vec<Candidate> = scored
                     .iter()
                     .map(|(_, e)| Candidate {
                         hanzi: e.hanzi.clone(),
                         tl: e.tl.clone(),
                     })
                     .collect();
-                let word = Some(candidates[0].clone());
-                edges.push((
-                    edge(run, run_start, start, end, word, scored[0].0),
-                    candidates,
-                ));
+                let word = Some(words[0].clone());
+                edges.push(LatticeEdge {
+                    edge: edge(run, run_start, start, end, word, scored[0].0),
+                    words,
+                    choices: choices(scripts, &scored),
+                });
             }
             if index.is_prefix(&key) && tones.len() < index.max_syllables() {
                 let next = run_end(run, end, is_separator);
@@ -382,71 +544,58 @@ fn lattice(index: &Index, run: &[char], run_start: usize) -> Vec<ScoredEdge> {
         // letter. Any letter string parses as a syllable, so an unknown one
         // would swallow covered words.
         for span in spans.iter().filter(|s| s.known) {
-            edges.push((
-                edge(run, run_start, start, span.end, None, ROMAN_SYLLABLE_COST),
-                Vec::new(),
-            ));
+            edges.push(LatticeEdge::as_typed(edge(
+                run,
+                run_start,
+                start,
+                span.end,
+                None,
+                ROMAN_SYLLABLE_COST,
+            )));
         }
         if starts_syllable(run[start]) || run[start].is_ascii_digit() {
             let end = run_end(run, start + 1, is_attached_mark);
-            edges.push((
-                edge(run, run_start, start, end, None, ROMAN_CHAR_COST),
-                Vec::new(),
-            ));
+            edges.push(LatticeEdge::as_typed(edge(
+                run,
+                run_start,
+                start,
+                end,
+                None,
+                ROMAN_CHAR_COST,
+            )));
         }
     }
     edges
 }
 
-enum Step {
-    Edge(usize),
-    Skip,
-}
-
-/// Viterbi over the run's character positions; a separator is skipped for
-/// free. Returns the path's cost and its steps: an edge index, or `None` for
-/// a skipped separator.
-fn best_path(run: &[char], run_start: usize, edges: &[ScoredEdge]) -> (f64, Vec<Option<usize>>) {
-    let n = run.len();
-    let mut by_start: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (i, (e, _)) in edges.iter().enumerate() {
-        by_start[e.start - run_start].push(i);
-    }
-    let mut best: Vec<Option<(f64, Step)>> = (0..=n).map(|_| None).collect();
-    best[0] = Some((0.0, Step::Skip));
-    for p in 0..n {
-        let Some((cost, _)) = best[p] else { continue };
-        let mut relax = |to: usize, total: f64, step: Step| {
-            if best[to].as_ref().is_none_or(|(c, _)| total < *c) {
-                best[to] = Some((total, step));
-            }
+/// Every way to write a span's words, cheapest first. The likelier script of
+/// a reading costs nothing on top of the word, the other the log of how much
+/// rarer it is, so scripts never change which word or split is cheapest.
+fn choices(scripts: Option<&ScriptModel>, scored: &[(f64, &Entry)]) -> Vec<Choice> {
+    let mut choices = Vec::new();
+    for (word, (cost, entry)) in scored.iter().enumerate() {
+        let Some(scripts) = scripts else {
+            choices.push(Choice {
+                cost: *cost,
+                written: Written::Hanji(word),
+            });
+            continue;
         };
-        if is_separator(run[p]) {
-            relax(p + 1, cost, Step::Skip);
-        }
-        for &i in &by_start[p] {
-            let e = &edges[i].0;
-            relax(e.end - run_start, cost + e.cost, Step::Edge(i));
-        }
-    }
-
-    let mut path = Vec::new();
-    let mut p = n;
-    while p > 0 {
-        let (_, step) = best[p].as_ref().expect("every position is reachable");
-        match step {
-            Step::Edge(i) => {
-                path.push(Some(*i));
-                p = edges[*i].0.start - run_start;
-            }
-            Step::Skip => {
-                path.push(None);
-                p -= 1;
-            }
+        let romanized = scripts.romanized_share(&entry.reading_key);
+        let likelier = romanized.max(1.0 - romanized);
+        for (share, written) in [
+            (1.0 - romanized, Written::Hanji(word)),
+            (romanized, Written::Romanized(word)),
+        ] {
+            choices.push(Choice {
+                cost: cost + (likelier / share).ln(),
+                written,
+            });
         }
     }
-    path.reverse();
-    (best[n].as_ref().map_or(0.0, |(c, _)| *c), path)
+    // Stable: equal costs keep word order, and Hanji before romanization.
+    choices.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+    choices
 }
 
 fn edge(
@@ -530,7 +679,7 @@ mod tests {
     }
 
     fn hanzi(text: &str) -> String {
-        convert(&index(), text).text()
+        convert(&index(), None, text).text()
     }
 
     fn surfaces(analysis: &Analysis) -> Vec<(&str, TokenKind)> {
@@ -577,16 +726,16 @@ mod tests {
         // Precomposed (NFC) and decomposed (NFD) marks behave alike.
         let nfc = "gu\u{e1} khi";
         let nfd = "gua\u{301} khi";
-        assert_eq!(convert(&index(), nfc).text(), "我欺");
-        assert_eq!(convert(&index(), nfd).text(), "我欺");
-        assert_eq!(convert(&index(), "gua khi").text(), "我去");
+        assert_eq!(convert(&index(), None, nfc).text(), "我欺");
+        assert_eq!(convert(&index(), None, nfd).text(), "我欺");
+        assert_eq!(convert(&index(), None, "gua khi").text(), "我去");
     }
 
     #[test]
     fn the_word_is_preferred_to_its_characters() {
         // trace: total = 13,040,000; 食飯 cost ln(13040001/40001) ≈ 5.79;
         // 食 + 飯 ≈ ln(13040001/90001) + ln(13040001/50001) ≈ 4.98 + 5.56.
-        let analysis = convert(&index(), "tsiahpng");
+        let analysis = convert(&index(), None, "tsiahpng");
         assert_eq!(surfaces(&analysis), [("tsiahpng", TokenKind::Word)]);
         let candidates = &analysis.tokens[0].candidates;
         assert_eq!(candidates[0].hanzi, "食飯");
@@ -595,7 +744,7 @@ mod tests {
 
     #[test]
     fn uncovered_romanization_stays_as_typed() {
-        let analysis = convert(&index(), "guá xyz khì");
+        let analysis = convert(&index(), None, "guá xyz khì");
         assert_eq!(
             surfaces(&analysis),
             [
@@ -623,7 +772,7 @@ mod tests {
 
     #[test]
     fn punctuation_hanji_and_digits_pass_through() {
-        let analysis = convert(&index(), "guá，2026 nî 我");
+        let analysis = convert(&index(), None, "guá，2026 nî 我");
         assert_eq!(
             surfaces(&analysis),
             [
@@ -640,7 +789,7 @@ mod tests {
 
     #[test]
     fn edges_mark_the_best_path_with_whole_text_offsets() {
-        let analysis = convert(&index(), "，tsiahpng");
+        let analysis = convert(&index(), None, "，tsiahpng");
         let best: Vec<_> = analysis
             .edges
             .iter()
@@ -662,22 +811,16 @@ mod tests {
         // 食飯 / 我 unseen → Hanji. Neighbouring romanized words take a
         // space; the romanized form is the dictionary TL with tones.
         let model = ScriptModel::from_tsv("e5\t900\t10\t0\nbeh4\t0\t0\t1\n").unwrap();
-        let mut analysis = convert(&index(), "guabehtsiahpng e");
-        choose_scripts(&mut analysis, &model);
+        let analysis = convert(&index(), Some(&model), "guabehtsiahpng e");
         assert_eq!(analysis.text(), "我beh食飯ê");
-        let mut analysis = convert(&index(), "e beh");
-        choose_scripts(&mut analysis, &model);
+        let analysis = convert(&index(), Some(&model), "e beh");
         assert_eq!(analysis.text(), "ê beh");
     }
 
     #[test]
     fn romanized_neighbours_keep_typed_hyphens_and_spaces_after_punctuation() {
         let model = ScriptModel::from_tsv("e5\t900\t10\t0\nbeh4\t0\t0\t1\n").unwrap();
-        let lam = |text| {
-            let mut analysis = convert(&index(), text);
-            choose_scripts(&mut analysis, &model);
-            analysis.text()
-        };
+        let lam = |text| convert(&index(), Some(&model), text).text();
         assert_eq!(lam("xyz-qqq"), "xyz-qqq");
         assert_eq!(lam("e--beh"), "ê--beh");
         assert_eq!(lam("e, beh"), "ê, beh");
@@ -685,8 +828,113 @@ mod tests {
         assert_eq!(lam("e，beh"), "ê，beh");
     }
 
+    /// Every path through a run's lattice, dead ends left out.
+    fn every_path(run: &[char], edges: &[LatticeEdge]) -> Vec<n_best::Path> {
+        let mut open = vec![(
+            0,
+            n_best::Path {
+                cost: 0.0,
+                steps: Vec::new(),
+            },
+        )];
+        let mut complete = Vec::new();
+        while let Some((end, path)) = open.pop() {
+            if end == run.len() {
+                complete.push(path);
+                continue;
+            }
+            let start = run_end(run, end, is_separator);
+            for (edge, e) in edges.iter().enumerate() {
+                if e.edge.start != start {
+                    continue;
+                }
+                for (choice, c) in e.choices.iter().enumerate() {
+                    let mut path = path.clone();
+                    path.cost += c.cost;
+                    path.steps.push(n_best::Step { edge, choice });
+                    open.push((e.edge.end, path));
+                }
+            }
+        }
+        complete
+    }
+
+    #[test]
+    fn n_best_is_the_cheapest_distinct_texts_of_every_path() {
+        // A model with an even reading (khi3), and words whose Hanji or
+        // romanized texts coincide: two readings of 去, 的 / 个 both `ê`, a
+        // word spelled in letters, and `khì--ah` against `khì` + `ah`.
+        let index = Index::from_tsv(
+            "去\tkhì\t150\n去\tkhù\t9\n氣\tkhì\t20\n起\tkhí\t80\n的\tê\t900\n个\tê\t300\n\
+             ê\tê\t5\n去矣\tkhì--ah\t40\n矣\tah\t30\n鞋\tê\t10\n去的\tkhì-ê\t3\n",
+        )
+        .unwrap();
+        let model =
+            ScriptModel::from_tsv("khi3\t1.9\t0.1\t0\ne5\t900\t10\t0\nah4\t3\t5\t0\n").unwrap();
+        for text in ["khi--ah", "khìe", "e khi-e", "khixe", "ke-khi", "ê"] {
+            for scripts in [None, Some(&model)] {
+                let chars: Vec<char> = text.chars().collect();
+                let paths = every_path(&chars, &lattice(&index, scripts, &chars, 0));
+                let mut expected: Vec<(String, f64)> = Vec::new();
+                for path in paths {
+                    let cost = path.cost;
+                    let segment = Segment::Run {
+                        edges: lattice(&index, scripts, &chars, 0),
+                        paths: vec![path],
+                    };
+                    let converted = super::text(&tokens(&chars, &[segment], &[0], false));
+                    match expected.iter_mut().find(|(t, _)| *t == converted) {
+                        Some((_, c)) => *c = c.min(cost),
+                        None => expected.push((converted, cost)),
+                    }
+                }
+                expected.sort_by(|a, b| a.1.total_cmp(&b.1));
+                for n in [1, 3, 16, 10_000] {
+                    let found = n_best(&index, scripts, text, n);
+                    assert_eq!(found.len(), n.min(expected.len()), "{text} {n}");
+                    for (c, (_, cost)) in found.iter().zip(&expected) {
+                        // Equal costs may come in another order: each text
+                        // must have its own cheapest cost, at this rank.
+                        let own = expected.iter().find(|(t, _)| *t == c.text()).unwrap().1;
+                        assert!((c.cost - cost).abs() < 1e-9, "{text} {n} {}", c.text());
+                        assert!((c.cost - own).abs() < 1e-9, "{text} {n} {}", c.text());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn n_texts_are_held_where_one_text_ends_two_ways() {
+        // trace: at `e` the cheapest are ê (Hanji word), ê (romanized 的)
+        // and 的: two texts among three. Holding two hypotheses instead of
+        // two texts would lose 的去, whose only rival is the far dearer
+        // `êkhì`.
+        let index = Index::from_tsv("ê\tê\t900\n的\tê\t800\n去\tkhì\t1000000\n").unwrap();
+        let model = ScriptModel::from_tsv("e5\t1.9\t0.1\t0\n").unwrap();
+        let texts: Vec<String> = n_best(&index, Some(&model), "e khi", 2)
+            .iter()
+            .map(Conversion::text)
+            .collect();
+        assert_eq!(texts, ["ê去", "的去"]);
+        assert!(n_best(&index, Some(&model), "", 0).is_empty());
+    }
+
+    #[test]
+    fn n_best_crosses_runs_and_starts_with_the_conversion() {
+        // trace: 去 / 起 / 氣 / 欺 in each run; the first is `convert`'s, the
+        // second swaps one run's 去 (150000) for 起 (80000), the same cost
+        // in either run: the earlier pick list keeps 去 first → 去，起.
+        let texts: Vec<String> = n_best(&index(), None, "khi，khi", 3)
+            .iter()
+            .map(Conversion::text)
+            .collect();
+        assert_eq!(texts, ["去，去", "去，起", "起，去"]);
+        assert_eq!(convert(&index(), None, "khi，khi").text(), texts[0]);
+    }
+
     #[test]
     fn empty_text_has_no_tokens() {
-        assert_eq!(convert(&index(), ""), Analysis::default());
+        assert_eq!(convert(&index(), None, ""), Analysis::default());
     }
 }

@@ -16,13 +16,15 @@
 //!   McNemar p and breaks ÷ fixes on sentence exact match.
 //!
 //! Every set is typed three ways (as written, toneless, continuous); each
-//! run prints a summary per form and writes one row per sentence and form.
+//! run prints a summary per form, with the best of the cheapest N candidates
+//! (`oracle`), and writes one row per sentence and form.
 //! Holdout is for milestone checks only: tune on dev, never on holdout.
 
 mod compare;
 mod corpus;
 mod icorpus;
 mod kautian;
+mod oracle;
 mod report;
 mod score;
 mod tsbp;

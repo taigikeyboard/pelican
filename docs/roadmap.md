@@ -22,11 +22,11 @@ reference for the TaigiKeyboard engine, which keeps its own implementation
 | 4 | Hàn-Lô lām: per-word script choice trained on tsbp — 4a script prior (`4d290dd`); 4b context table superseded by phases 5–10. 4a stays as the script cost inside the lattice | 4a Done |
 | 5 | End-to-end evaluation: iCorpus split with exact readings (word choice) and tsbp with share-sampled readings (word + script); paired fixes / breaks test | Done |
 | 6 | Spike: stock 會意 forward pass in Rust → wasm (SIMD128), timed in desktop and phone browsers; sets the time budget, go / no-go for phases 7–10 | Done: fits on desktop, phases 7–10 go |
-| 7 | Word-level lattice: nodes are (span, hanzi, tl, script); k-best / beam over them, candidates deduplicated by output text, chunks of ≤ 64 tokens; oracle rate by sentence length | Pending |
+| 7 | Word-level lattice: nodes are (span, hanzi, tl, script); k-best over them, candidates deduplicated by output text; oracle rate by sentence length | Done: ranking is the limit, not candidate recall |
 | 8 | Neural re-ranker training: 會意 continued on Taigi Han-Lo text, vocabulary extended with toned romanized syllables; full fine-tune vs LoRA vs a from-scratch small model | Pending |
 | 9 | Rust inference in `segmenter` (int8), parity with PyTorch on the int8 export, fusion tuned on dev, ship gate on dev then holdout | Pending |
 | 10 | Page: model loaded with the dictionary, Web Worker, CC BY-SA attribution | Pending |
-| — | `(hanzi, tl)` word bigram (iCorpus) and character n-gram rescoring — the previous phases 5–6; re-decided after the phase 7 oracle rate shows whether candidate recall, not ranking, is the limit | Re-decide |
+| — | `(hanzi, tl)` word bigram (iCorpus) and character n-gram rescoring — the previous phases 5–6; phase 7 found ranking to be the limit; re-decided after the phase 9 beam, which ranks with context itself | Re-decide |
 
 Every phase reports the Phase 2 dev numbers before and after; holdout only at
 milestones.
@@ -326,8 +326,52 @@ Results 2026-12-13 (`crates/tinylm`, `crates/tinylm-wasm`, page
   phase 6 numbers.
 - Report the oracle (is the reference among the top N) for N ∈ {1, 4, 8,
   16} by sentence-length bucket, and the best-in-N character accuracy.
-- The page's word tokens, candidate lists and lattice table are rebuilt from
-  the chosen candidate, not from the 1-best path.
+
+Results 2026-12-16 (`crates/segmenter/src/n_best.rs`, `crates/eval/src/
+oracle.rs`, printed by `make eval`):
+
+- One decoder: `convert` is the cheapest path with its lattice, `n_best` the
+  `n` cheapest with different texts. They replace the Viterbi and the
+  separate script step; on 126,252 dev inputs, with and without scripts, the
+  1-best analysis is identical to the old one (0.27 ms per sentence natively,
+  0.15 ms before).
+- Script cost: −ln(P / max(P, 1 − P)), not −ln P as planned above: the
+  likelier script is free, so adding scripts never changes the cheapest
+  words or split.
+- Two hypotheses with one text but different ends (a kept `gua`, a word
+  romanized `gua`) both stay until the run ends, because the next letter
+  joins them differently.
+- Oracle, dev, exact sentences / characters. Kautian and iCorpus run without
+  scripts and compare Hanji; tsbp runs with scripts and compares what is
+  shown, a Han character or a toned syllable (`ê` for `ē` is an error, which
+  "sentences exact" lets pass):
+
+  | Set | Input | 1 | 8 | 16 | 64 |
+  |---|---|---|---|---|---|
+  | Kautian | written | 20.4 / 87.0 | 28.7 / 88.9 | 33.3 / 89.8 | 44.9 / 91.7 |
+  | | toneless | 7.2 / 75.6 | 11.1 / 78.3 | 13.5 / 79.7 | 19.7 / 82.4 |
+  | | continuous | 5.5 / 71.8 | 9.0 / 74.8 | 11.1 / 76.2 | 16.7 / 79.3 |
+  | iCorpus | written | 25.8 / 85.8 | 43.0 / 90.7 | 49.7 / 92.2 | 61.8 / 94.7 |
+  | | toneless | 7.7 / 70.1 | 15.2 / 76.9 | 19.2 / 79.4 | 27.3 / 83.9 |
+  | | continuous | 6.8 / 66.9 | 13.5 / 73.9 | 17.2 / 76.5 | 24.5 / 81.3 |
+  | tsbp | written | 47.6 / 82.7 | 68.2 / 90.0 | 72.8 / 91.7 | 80.6 / 94.2 |
+  | | toneless | 28.9 / 68.5 | 47.3 / 78.3 | 52.9 / 81.2 | 61.3 / 85.6 |
+  | | continuous | 28.1 / 66.0 | 45.7 / 75.9 | 51.2 / 79.0 | 59.5 / 83.8 |
+
+- By length, tsbp written, exact in the top 8: 79.6 % up to 8 syllables,
+  40.5 % for 9–16, 18.8 % for 17–32, 1.3 % above.
+- Candidate recall is not the limit: the expected Hanji is spelled by some
+  path of the lattice in 100 % of Kautian and tsbp sentences and 97–98 % of
+  iCorpus lines (one-off check, any tone, all-Hanji sentences only). Kautian
+  words are in the dictionary and tsbp is cut by it, so iCorpus is the
+  independent number.
+- Splitting at punctuation and taking the top 8 of each clause helps but does
+  not close the gap: Kautian 37.8 % written, 15.3 % toneless (one-off check,
+  5,870 sentences).
+- Consequence for phase 9: re-ranking the top 8 of a whole sentence caps
+  toneless input near 11–15 % exact (Kautian, iCorpus) however good the model
+  is. The model has to score inside the search: a left-to-right beam over
+  this lattice, pruned by the fused score.
 
 #### 8. Training
 
@@ -356,6 +400,14 @@ Results 2026-12-13 (`crates/tinylm`, `crates/tinylm-wasm`, page
 - Parity against PyTorch on the same dequantized int8 export, max |ΔLL| ≤
   1e-4 (BopoMola's tolerance); dev tuning and the ship gate use that int8
   file, never the fp32 checkpoint.
+- Search: a left-to-right beam over the phase 7 lattice, hypotheses pruned by
+  the fused score, instead of re-ranking a finished top 8 (phase 7 results);
+  one forward step scores every next token of a hypothesis. The re-ranker is
+  the baseline it has to beat within the phase 6 time budget.
+- Text over 64 tokens (Kautian 0.55 %, tsbp 0.08 % of dev) is cut into chunks
+  here, with a 1-token overlap.
+- The ship gate for tsbp compares the shown text (reading included), not the
+  looser "sentences exact".
 - Fusion in one log base: `s'(c) = −cost(c) + α·LL(c)`; re-rank only when the
   top two are within τ, switch only when the winner leads by δ
   (`references/BopoMola/docs/training.md:142`); α, τ, δ tuned on dev.
@@ -369,6 +421,8 @@ Results 2026-12-13 (`crates/tinylm`, `crates/tinylm-wasm`, page
   size) is fetched in the same `Promise.all` as the dictionary; a failure
   shows the existing load error. No interim lattice-only output.
 - Inference in a Web Worker so typing stays responsive.
+- Word tokens, candidate lists and the lattice table are rebuilt from the
+  chosen candidate, not from the 1-best path.
 - Commit only shipping weight files (each retrain adds ≈ 31 MB to git
   history; GitHub rejects files over 100 MB).
 - CC BY-SA attribution for 會意 and its sources beside the data notes.
