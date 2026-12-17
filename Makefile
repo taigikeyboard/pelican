@@ -1,10 +1,13 @@
 # Build the static page into dist/:
 #   dist/index.html, style.css, main.js, lattice.js, highlight.js, normalization.js,
 #     punctuation.js, node-detail.js     — the page
+#   dist/worker.js                       — the converter's Web Worker
 #   dist/pkg/                            — wasm-bindgen output
 #   dist/index.tsv.gz                    — dictionary index
 #   dist/script.tsv.gz                   — Hàn-Lô lām script counts (data/script.tsv)
+#   dist/hanlo.tslm                      — the language model (models/)
 #   dist/DATA-LICENSE.md                 — the dictionary sources' licences
+#   dist/MODEL-LICENSE.md                — the language model's
 #   dist/bench/                          — phase 6 spike: 會意 in wasm (SIMD128)
 #
 # Unset DICT_CSV: every `make index` downloads dictionary.csv and its licence
@@ -37,7 +40,9 @@
 # committed so that `make build` needs no private data: run it again and
 # commit the result when the dictionary has changed much.
 
-WASM := target/wasm32-unknown-unknown/release/segmenter_wasm.wasm
+# Built for SIMD128, which the language model needs to be fast enough.
+SIMD_BUILD := RUSTFLAGS="-C target-feature=+simd128" cargo build --release --target wasm32-unknown-unknown --target-dir target/simd
+WASM := target/simd/wasm32-unknown-unknown/release/segmenter_wasm.wasm
 PORT ?= 8000
 TSC := node_modules/.bin/tsc
 EVAL_SET ?= dev
@@ -199,7 +204,7 @@ check-wasm-bindgen:
 	fi
 
 wasm: check-wasm-bindgen
-	cargo build --release --target wasm32-unknown-unknown -p segmenter-wasm
+	$(SIMD_BUILD) -p segmenter-wasm
 	wasm-bindgen --target web --out-dir build/pkg $(WASM)
 	mkdir -p dist/pkg
 	cp build/pkg/segmenter_wasm.js build/pkg/segmenter_wasm_bg.wasm dist/pkg/
@@ -210,7 +215,8 @@ $(TSC): package.json package-lock.json
 
 page: $(TSC) wasm
 	$(TSC) -p web
-	cp web/index.html web/style.css dist/
+	cp web/index.html web/style.css models/hanlo.tslm dist/
+	cp models/LICENSE.md dist/MODEL-LICENSE.md
 
 serve: build
 	python3 -m http.server --directory dist $(PORT)
@@ -220,7 +226,7 @@ test: huiyi
 
 lint: $(TSC) wasm
 	cargo fmt --all --check
-	cargo clippy --workspace --all-targets --all-features -- -D warnings
+	cargo clippy --workspace --all-targets -- -D warnings
 	$(TSC) -p web --noEmit
 
 clean:
@@ -240,12 +246,11 @@ $(HUIYI):
 	echo "$(HUIYI_SHA256)  $@.part" | shasum -a 256 -c -
 	mv $@.part $@
 
-# Phase 6 spike page (dist/bench/): SIMD128 and its own target directory, so
-# the main page's wasm keeps running in browsers without SIMD.
+# Phase 6 spike page (dist/bench/).
 BENCH_WASM := target/simd/wasm32-unknown-unknown/release/tinylm_wasm.wasm
 
 bench-wasm: check-wasm-bindgen
-	RUSTFLAGS="-C target-feature=+simd128" cargo build --release --target wasm32-unknown-unknown --target-dir target/simd -p tinylm-wasm $(BENCH_FEATURES)
+	$(SIMD_BUILD) -p tinylm-wasm
 	wasm-bindgen --target web --out-dir build/bench-pkg $(BENCH_WASM)
 
 bench: bench-wasm $(HUIYI)
@@ -258,11 +263,10 @@ bench: bench-wasm $(HUIYI)
 # Kautian's sentences are not ours to publish.
 SPEED := build/beam-speed
 
-beam-speed: BENCH_FEATURES := --features beam
-beam-speed: bench-wasm | build/index.tsv
+beam-speed: wasm | build/index.tsv
 	rm -rf $(SPEED)
 	mkdir -p $(SPEED)/pkg
-	cp build/bench-pkg/tinylm_wasm.js build/bench-pkg/tinylm_wasm_bg.wasm $(SPEED)/pkg/
+	cp build/pkg/segmenter_wasm.js build/pkg/segmenter_wasm_bg.wasm $(SPEED)/pkg/
 	cp scripts/beam_speed/index.html scripts/beam_speed/worker.js build/index.tsv data/script.tsv $(SPEED)/
 	cp $(or $(MODEL),models/hanlo.tslm) $(SPEED)/model.tslm
 	awk -F '\t' '$$1 == "toneless" && n++ % 40 == 0 { print $$6 }' $(EVAL_DIR)/kautian-dev-rows.tsv $(EVAL_DIR)/icorpus-dev-rows.tsv > $(SPEED)/inputs.txt

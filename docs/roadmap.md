@@ -25,7 +25,7 @@ reference for the TaigiKeyboard engine, which keeps its own implementation
 | 7 | Word-level lattice: nodes are (span, hanzi, tl, script); k-best over them, candidates deduplicated by output text; oracle rate by sentence length | Done: ranking is the limit, not candidate recall |
 | 8 | Neural re-ranker training: 會意 continued on Taigi Han-Lo text, vocabulary extended with toned romanized syllables; full fine-tune vs LoRA vs a from-scratch small model | Done: full fine-tune on all collections, then on tsbp and iCorpus (`wide-tuned`), goes to phase 9 |
 | 9 | Rust inference in `segmenter` (int8), parity with PyTorch on the int8 export, fusion tuned on dev, ship gate on dev then holdout | Done: gate passed on dev and holdout; `models/hanlo.tslm` |
-| 10 | Page: model loaded with the dictionary, Web Worker, CC BY-SA attribution | Pending |
+| 10 | Page: model loaded with the dictionary, Web Worker, CC BY-SA attribution | Done |
 | — | `(hanzi, tl)` word bigram (iCorpus) and character n-gram rescoring — the previous phases 5–6; phase 7 found ranking to be the limit; re-decided after the phase 9 beam, which ranks with context itself | Re-decide |
 
 Every phase reports the Phase 2 dev numbers before and after; holdout only at
@@ -581,7 +581,7 @@ Results (beam over the lattice with `wide-tuned` int8, `Search::default()`:
 Changes to the plan above:
 
 - The reader and forward pass stay in `crates/tinylm`; `segmenter` holds the
-  units and the search. The page's wasm does not contain them yet.
+  units and the search. The page's wasm got them in phase 10.
 - Weights are a file format of our own (TSLM, `train/tslm.py`): SJTL has no
   place for the vocabulary of toned syllables.
 - No text is cut into chunks: the context starts over with the last token
@@ -601,6 +601,26 @@ Changes to the plan above:
 - Commit only shipping weight files (each retrain adds ≈ 35 MB to git
   history; GitHub rejects files over 100 MB).
 - CC BY-SA attribution for 會意 and its sources beside the data notes.
+
+Results:
+
+- `segmenter::analyze` gives the searched path as `convert` gives the cheapest
+  one; a box on the path shows the word picked, with that word's cost. On 587
+  tsbp dev inputs the page's wasm writes what the dev gate scored.
+- Desktop Chromium, Apple Silicon: a sentence of 36 letters shows 0.24 s after
+  the last key, 0.12 s of it the typing delay; the page's own thread never
+  waits over 12 ms while a sentence is typed. Not timed on a phone.
+- The converter is never interrupted: what is typed meanwhile waits for the
+  answer under way, and only the newest text is converted next. The whole text
+  is read again on every edit, so 1,000 letters take 4.8 s each time.
+
+Changes to the plan above:
+
+- The page needs wasm SIMD128 and module workers: Chrome 91, Firefox 114,
+  Safari 16.4.
+- The credit is one line in the footer, with links to 會意, the licence and
+  `models/LICENSE.md`.
+- `make beam-speed` times the page's own wasm; the binding it had is gone.
 
 ### Word bigram (re-decide)
 

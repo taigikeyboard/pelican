@@ -1,11 +1,11 @@
-// Loads the wasm converter, the gzipped dictionary index and the script
-// counts, then converts the textarea to Hàn-Lô lām on every edit.
+// Converts the textarea to Hàn-Lô lām on every edit. The converter runs in a
+// Web Worker (worker.ts); this draws what it answers.
 
 import { latticePicture, type LatticeNode } from "./lattice.js";
 import { nodeDetail } from "./node-detail.js";
 import { normalizationTable } from "./normalization.js";
-import init, { Converter } from "./pkg/segmenter_wasm.js";
 import { endsFullWidth, fullWidthEllipses, fullWidthPunctuation } from "./punctuation.js";
+import type { Reply } from "./worker.js";
 
 type TokenKind = "word" | "roman" | "space" | "other";
 
@@ -43,8 +43,6 @@ interface Output {
   cost: number;
 }
 
-const INDEX_URL = "index.tsv.gz";
-const SCRIPT_URL = "script.tsv.gz";
 const INPUT_DELAY_MS = 120;
 const SHOWN_CANDIDATES = 12;
 const COPY_FEEDBACK_MS = 1500;
@@ -66,15 +64,6 @@ const lattice = element<HTMLDivElement>("lattice");
 const detail = element<HTMLDialogElement>("node-detail");
 const detailTitle = element<HTMLHeadingElement>("node-title");
 const detailBody = element<HTMLDivElement>("node-body");
-
-async function loadGzipText(url: string): Promise<string> {
-  const response = await fetch(url);
-  if (!response.ok || !response.body) {
-    throw new Error(`${url}: HTTP ${response.status}`);
-  }
-  const text = response.body.pipeThrough(new DecompressionStream("gzip"));
-  return new Response(text).text();
-}
 
 function showCandidates(token: Token): void {
   const shown = token.candidates
@@ -187,34 +176,75 @@ function resetCopy(): void {
   copyStatus.textContent = "";
 }
 
-function render(converter: Converter): void {
-  const output = JSON.parse(converter.convert(fullWidthPunctuation(input.value))) as Output;
+/** Shows the conversion of `typed`. */
+function render(typed: string, output: Output): void {
   const text = fullWidthEllipses(output.text);
   converted = text;
   resetCopy();
   copy.disabled = text === "";
   copy.onclick = () => copyText(text);
   renderWords(joinPunctuation(output.tokens));
-  renderAnalysis(input.value, output.edges);
+  renderAnalysis(typed, output.edges);
 }
 
-async function main(): Promise<void> {
-  const [, indexText, scriptText] = await Promise.all([
-    init(),
-    loadGzipText(INDEX_URL),
-    loadGzipText(SCRIPT_URL),
-  ]);
-  const converter = new Converter(indexText, scriptText);
-  status.hidden = true;
-  render(converter);
-  let timer: number | undefined;
-  input.addEventListener("input", () => {
-    clearTimeout(timer);
-    timer = window.setTimeout(() => render(converter), INPUT_DELAY_MS);
-  });
+function showLoading(loaded: number, total: number | null): void {
+  const megabytes = (bytes: number) => (bytes / 1e6).toFixed(0);
+  // In tenths: a screen reader announces every change.
+  const part = total ? `${Math.floor((loaded / total) * 10) * 10}%（共 ${megabytes(total)} MB）` : "";
+  const text = `詞典和語言模型載入中… ${part}`;
+  if (status.textContent !== text) status.textContent = text;
 }
 
-main().catch((error: unknown) => {
-  status.textContent = `Could not load the converter: ${String(error)}`;
+/** Ends in an error: the worker, whose wasm may be broken, is not used again. */
+function showError(error: string): void {
+  worker.terminate();
+  input.removeEventListener("input", convertSoon);
+  words.removeAttribute("aria-busy");
+  status.hidden = false;
+  status.textContent = `轉換器發生錯誤，請重新整理網頁：${error}`;
   status.classList.add("error");
+}
+
+const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+let timer: number | undefined;
+/** The text the worker is converting; null when it is idle. */
+let converting: string | null = null;
+
+/** Converts the textarea, or leaves it to the answer the worker still owes:
+ *  a text typed over meanwhile is never converted. */
+function convert(): void {
+  clearTimeout(timer);
+  if (converting !== null) return;
+  converting = input.value;
+  words.setAttribute("aria-busy", "true");
+  worker.postMessage(fullWidthPunctuation(converting));
+}
+
+function convertSoon(): void {
+  clearTimeout(timer);
+  timer = window.setTimeout(convert, INPUT_DELAY_MS);
+}
+
+worker.addEventListener("message", ({ data }: MessageEvent<Reply>) => {
+  switch (data.kind) {
+    case "loading":
+      showLoading(data.loaded, data.total);
+      break;
+    case "ready":
+      status.hidden = true;
+      convert();
+      input.addEventListener("input", convertSoon);
+      break;
+    case "converted": {
+      const typed = converting ?? "";
+      converting = null;
+      words.removeAttribute("aria-busy");
+      render(typed, JSON.parse(data.output) as Output);
+      if (input.value !== typed) convert();
+      break;
+    }
+    case "failed":
+      showError(data.error);
+  }
 });
+worker.addEventListener("error", (event) => showError(event.message || "the worker did not start"));

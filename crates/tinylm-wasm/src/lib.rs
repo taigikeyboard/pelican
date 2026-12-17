@@ -1,6 +1,5 @@
-//! Browser bindings for timing. Phase 6: load 會意, score candidates, and run
-//! timed synthetic batches (`web/bench/`). Phase 9, feature `beam`: the
-//! converter's search (`scripts/beam_speed/`), left out of the public page.
+//! Browser bindings for the phase 6 spike: load 會意, score candidates,
+//! and run timed synthetic batches (`web/bench/`).
 
 use wasm_bindgen::prelude::*;
 
@@ -38,38 +37,6 @@ impl Lm {
         seed: u32,
     ) -> Result<f64, JsError> {
         Ok(synthetic(&self.model, context_len, n, cand_len, seed)?)
-    }
-}
-
-/// The converter's search with the Han-Lo model (phase 9), to time it in a
-/// browser (`scripts/beam_speed/`).
-#[cfg(feature = "beam")]
-#[wasm_bindgen]
-pub struct Beam {
-    index: segmenter::Index,
-    scripts: segmenter::ScriptModel,
-    model: segmenter::LanguageModel,
-}
-
-#[cfg(feature = "beam")]
-#[wasm_bindgen]
-impl Beam {
-    #[wasm_bindgen(constructor)]
-    pub fn new(index_tsv: &str, script_tsv: &str, model: &[u8]) -> Result<Beam, JsError> {
-        Ok(Beam {
-            index: segmenter::Index::from_tsv(index_tsv)?,
-            scripts: segmenter::ScriptModel::from_tsv(script_tsv)?,
-            model: segmenter::LanguageModel::from_bytes(model)?,
-        })
-    }
-
-    /// Converts `text` to Hàn-Lô lām: the tokens the model ran, a tab, the
-    /// converted text.
-    pub fn convert(&self, text: &str) -> String {
-        let settings = segmenter::Search::default();
-        let scripts = Some(&self.scripts);
-        let found = segmenter::search(&self.index, scripts, &self.model, &settings, text);
-        format!("{}\t{}", found.forward_tokens, found.conversion.text())
     }
 }
 

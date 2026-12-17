@@ -18,7 +18,7 @@
 //!   cost;
 //! - the cheapest path wins (`convert`), or the `n` cheapest with different
 //!   texts (`n_best`), or the one a language model and the costs agree on
-//!   (`search`).
+//!   (`search`, `analyze`).
 //!
 //! Everything else in the text (punctuation, Hanji, digits) passes through.
 
@@ -35,7 +35,7 @@ use std::collections::HashSet;
 
 use unicode_normalization::UnicodeNormalization;
 
-pub use beam::{Found, Search, search};
+pub use beam::{Found, Search, analyze, search};
 pub use index::{Entry, Index, ParseError};
 pub use language_model::{LanguageModel, LoadError};
 pub use romanization::{Syllable, is_tone_mark, parse_reading, parse_syllable, reading_key};
@@ -105,7 +105,8 @@ pub struct Edge {
     /// looked up, with the tones compared. `surface` itself for a single
     /// letter or digit kept as typed.
     pub key: String,
-    /// The cheapest word for the span; `None` for a romanized edge.
+    /// The word for the span: on the best path the one picked there, else
+    /// the cheapest; `None` for a romanized edge.
     pub word: Option<Candidate>,
     /// The index's frequency of `word`; `None` for a romanized edge.
     pub frequency: Option<u64>,
@@ -235,11 +236,16 @@ fn starts_syllable(c: char) -> bool {
 /// comes back as typed.
 pub fn convert(index: &Index, scripts: Option<&ScriptModel>, text: &str) -> Analysis {
     let chars: Vec<char> = text.chars().collect();
-    let mut segments = segments(index, scripts, &chars, |run, start, edges| {
+    let segments = segments(index, scripts, &chars, |run, start, edges| {
         n_best::n_best(run, start, edges, 1)
     });
+    analysis(&chars, segments)
+}
+
+/// The analysis of a text whose runs each have one path, the chosen one.
+fn analysis(chars: &[char], mut segments: Vec<Segment>) -> Analysis {
     let picks = vec![0; segments.len()];
-    let tokens = tokens(&chars, &segments, &picks, true);
+    let tokens = tokens(chars, &segments, &picks, true);
     let mut analysis = Analysis {
         tokens,
         ..Analysis::default()
@@ -248,7 +254,7 @@ pub fn convert(index: &Index, scripts: Option<&ScriptModel>, text: &str) -> Anal
         if let Segment::Run { edges, paths } = segment {
             analysis.cost += paths[0].cost;
             for step in &paths[0].steps {
-                edges[step.edge].edge.best = true;
+                edges[step.edge].pick(step.choice);
             }
             analysis.edges.extend(edges.drain(..).map(|e| e.edge));
         }
@@ -334,8 +340,16 @@ struct LatticeEdge {
     edge: Edge,
     /// Where each of its syllables ends, counted like the edge's offsets.
     syllable_ends: Vec<usize>,
-    words: Vec<Candidate>,
+    words: Vec<Word>,
     choices: Vec<Choice>,
+}
+
+/// A word of the lattice, with the fields of its `Edge`.
+struct Word {
+    candidate: Candidate,
+    frequency: u64,
+    cost: f64,
+    tone_cost: f64,
 }
 
 impl LatticeEdge {
@@ -353,10 +367,27 @@ impl LatticeEdge {
 
     fn text(&self, written: Written) -> &str {
         match written {
-            Written::Hanji(i) => &self.words[i].hanzi,
-            Written::Romanized(i) => &self.words[i].tl,
+            Written::Hanji(i) => &self.words[i].candidate.hanzi,
+            Written::Romanized(i) => &self.words[i].candidate.tl,
             Written::AsTyped => &self.edge.surface,
         }
+    }
+
+    /// Puts the edge on the best path, with the word the choice writes.
+    fn pick(&mut self, choice: usize) {
+        self.edge.best = true;
+        if let Written::Hanji(word) | Written::Romanized(word) = self.choices[choice].written {
+            self.show(word);
+        }
+    }
+
+    /// Makes the n-th word the edge's.
+    fn show(&mut self, word: usize) {
+        let word = &self.words[word];
+        self.edge.word = Some(word.candidate.clone());
+        self.edge.frequency = Some(word.frequency);
+        self.edge.cost = word.cost;
+        self.edge.tone_cost = word.tone_cost;
     }
 }
 
@@ -444,9 +475,10 @@ fn push_edge(tokens: &mut Vec<Token>, e: &LatticeEdge, written: Written, others:
             tokens.push(Token::new(e.edge.surface.clone(), TokenKind::Roman));
         }
         (Written::Hanji(word) | Written::Romanized(word), _) => {
-            let mut candidates = vec![e.words[word].clone()];
+            let mut candidates = vec![e.words[word].candidate.clone()];
             if others {
-                candidates.extend(e.words[..word].iter().chain(&e.words[word + 1..]).cloned());
+                let others = e.words[..word].iter().chain(&e.words[word + 1..]);
+                candidates.extend(others.map(|w| w.candidate.clone()));
             }
             tokens.push(Token {
                 surface: e.edge.surface.clone(),
@@ -543,14 +575,18 @@ fn lattice(
                     .collect();
                 // Stable: equal costs keep the index's frequency order.
                 scored.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let words: Vec<Candidate> = scored
+                let words = scored
                     .iter()
-                    .map(|(_, e)| Candidate {
-                        hanzi: e.hanzi.clone(),
-                        tl: e.tl.clone(),
+                    .map(|&(cost, e)| Word {
+                        candidate: Candidate {
+                            hanzi: e.hanzi.clone(),
+                            tl: e.tl.clone(),
+                        },
+                        frequency: e.frequency,
+                        cost,
+                        tone_cost: tone_cost(&tones, &e.tones),
                     })
                     .collect();
-                let word = Some(words[0].clone());
                 let typed: Vec<Syllable> = key
                     .split('-')
                     .zip(&tones)
@@ -559,23 +595,14 @@ fn lattice(
                         tone,
                     })
                     .collect();
-                edges.push(LatticeEdge {
-                    edge: Edge {
-                        frequency: Some(scored[0].1.frequency),
-                        tone_cost: tone_cost(&tones, &scored[0].1.tones),
-                        ..edge(
-                            run,
-                            run_start,
-                            start..end,
-                            reading_key(&typed),
-                            word,
-                            scored[0].0,
-                        )
-                    },
+                let mut word_edge = LatticeEdge {
+                    edge: edge(run, run_start, start..end, reading_key(&typed), 0.0),
                     syllable_ends: ends.iter().map(|end| run_start + end).collect(),
                     words,
                     choices: choices(scripts, &scored),
-                });
+                };
+                word_edge.show(0);
+                edges.push(word_edge);
             }
             if index.is_prefix(&key) && tones.len() < index.max_syllables() {
                 let next = run_end(run, end, is_separator);
@@ -602,7 +629,6 @@ fn lattice(
                 run_start,
                 start..span.end,
                 reading_key(std::slice::from_ref(&span.syllable)),
-                None,
                 ROMAN_SYLLABLE_COST,
             )));
         }
@@ -613,7 +639,6 @@ fn lattice(
                 run_start,
                 start..end,
                 run[start..end].iter().collect(),
-                None,
                 ROMAN_CHAR_COST,
             )));
         }
@@ -661,12 +686,12 @@ fn choices(scripts: Option<&ScriptModel>, scored: &[(f64, &Entry)]) -> Vec<Choic
     choices
 }
 
+/// An edge without a word.
 fn edge(
     run: &[char],
     run_start: usize,
     span: std::ops::Range<usize>,
     key: String,
-    word: Option<Candidate>,
     cost: f64,
 ) -> Edge {
     Edge {
@@ -674,7 +699,7 @@ fn edge(
         end: run_start + span.end,
         surface: run[span].iter().collect(),
         key,
-        word,
+        word: None,
         frequency: None,
         cost,
         tone_cost: 0.0,

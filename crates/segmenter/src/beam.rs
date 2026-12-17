@@ -14,8 +14,8 @@ use tinylm::State;
 
 use crate::units::{self, Unit};
 use crate::{
-    Conversion, Index, LanguageModel, LatticeEdge, ScriptModel, Segment, Written, is_separator,
-    n_best, segments, tokens,
+    Analysis, Conversion, Index, LanguageModel, LatticeEdge, ScriptModel, Segment, Written,
+    analysis, is_separator, n_best, segments, tokens,
 };
 use n_best::Step;
 
@@ -95,8 +95,49 @@ pub fn search(
     text: &str,
 ) -> Found {
     let chars: Vec<char> = text.chars().collect();
-    let mut segments = segments(index, scripts, &chars, |_, _, _| Vec::new());
-    let (arcs, costs_to_end) = arcs(&chars, &segments, model, settings.lattice_beam);
+    let chosen = chosen_path(index, scripts, model, settings, &chars);
+    let picks = vec![0; chosen.segments.len()];
+    Found {
+        conversion: Conversion {
+            tokens: tokens(&chars, &chosen.segments, &picks, false),
+            cost: chosen.cost,
+        },
+        log_likelihood: chosen.log_likelihood,
+        forward_tokens: chosen.forward_tokens,
+    }
+}
+
+/// `search`'s conversion with every word's other candidates and the lattice
+/// it was picked from, as `convert` gives them.
+pub fn analyze(
+    index: &Index,
+    scripts: Option<&ScriptModel>,
+    model: &LanguageModel,
+    settings: &Search,
+    text: &str,
+) -> Analysis {
+    let chars: Vec<char> = text.chars().collect();
+    let chosen = chosen_path(index, scripts, model, settings, &chars);
+    analysis(&chars, chosen.segments)
+}
+
+struct Chosen {
+    /// Each run with the best path as its only one.
+    segments: Vec<Segment>,
+    cost: f64,
+    log_likelihood: f64,
+    forward_tokens: usize,
+}
+
+fn chosen_path(
+    index: &Index,
+    scripts: Option<&ScriptModel>,
+    model: &LanguageModel,
+    settings: &Search,
+    chars: &[char],
+) -> Chosen {
+    let mut segments = segments(index, scripts, chars, |_, _, _| Vec::new());
+    let (arcs, costs_to_end) = arcs(chars, &segments, model, settings.lattice_beam);
     let beam = Beam {
         model,
         settings,
@@ -124,12 +165,9 @@ pub fn search(
             paths.extend(steps.remove(&i));
         }
     }
-    let picks = vec![0; segments.len()];
-    Found {
-        conversion: Conversion {
-            tokens: tokens(&chars, &segments, &picks, false),
-            cost,
-        },
+    Chosen {
+        segments,
+        cost,
         log_likelihood,
         forward_tokens,
     }
@@ -244,8 +282,8 @@ fn token_ids(model: &LanguageModel, push: impl FnOnce(&mut Vec<Unit>)) -> Vec<u3
 /// has several at its end.
 fn word_tokens(e: &LatticeEdge, written: Written, model: &LanguageModel) -> Vec<(u32, usize)> {
     let tokens = token_ids(model, |units| match written {
-        Written::Hanji(i) => units::push_word(units, &e.words[i], false),
-        Written::Romanized(i) => units::push_word(units, &e.words[i], true),
+        Written::Hanji(i) => units::push_word(units, &e.words[i].candidate, false),
+        Written::Romanized(i) => units::push_word(units, &e.words[i].candidate, true),
         Written::AsTyped => units.push(Unit::Roman),
     });
     let last = tokens.len().saturating_sub(1);
@@ -457,8 +495,8 @@ struct Pruned {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::convert;
     use crate::tests::every_path;
+    use crate::{TokenKind, convert};
     use units::from_conversion;
 
     /// The small random model of `crates/tinylm/tests`: it prefers texts for
@@ -602,6 +640,42 @@ mod tests {
                 "{text:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_analysis_is_of_the_searched_path() {
+        let (index, model, scripts) = (index(), model(), scripts());
+        // The model alone decides: words that are not the cheapest win.
+        let settings = Search {
+            alpha: 100.0,
+            ..EVERYTHING
+        };
+        let mut dearer = 0;
+        for text in TEXTS {
+            let found = search(&index, Some(&scripts), &model, &settings, text);
+            let analysis = analyze(&index, Some(&scripts), &model, &settings, text);
+            assert_eq!(analysis.text(), found.conversion.text(), "{text:?}");
+            assert!((analysis.cost - found.conversion.cost).abs() < 1e-9);
+
+            let lattice = convert(&index, Some(&scripts), text);
+            assert_eq!(analysis.edges.len(), lattice.edges.len());
+            let on_path = analysis.edges.iter().filter(|e| e.best && e.word.is_some());
+            let words = analysis.tokens.iter().filter(|t| t.kind == TokenKind::Word);
+            let mut path: Vec<&crate::Edge> = on_path.collect();
+            path.sort_by_key(|e| e.start);
+            let words: Vec<_> = words.map(|t| t.candidates.first()).collect();
+            assert_eq!(
+                path.iter().map(|e| e.word.as_ref()).collect::<Vec<_>>(),
+                words,
+                "{text:?}"
+            );
+            for (edge, cheapest) in analysis.edges.iter().zip(&lattice.edges) {
+                assert!(edge.cost >= cheapest.cost);
+                assert!(edge.best || edge.word == cheapest.word);
+                dearer += usize::from(edge.cost > cheapest.cost);
+            }
+        }
+        assert!(dearer > 0, "no text tests a word that is not the cheapest");
     }
 
     #[test]

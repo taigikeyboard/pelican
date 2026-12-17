@@ -9,7 +9,7 @@ Pe̍h-ōe-jī, with tone marks, tone digits or no tones, with or without spaces.
 
 ```
 guabehkhitsiahpng                     →  我beh去食飯
-tsit-ma lang long e ai kong tai-gi    →  tsit-má人lóng ê ài講台語
+tsit-ma lang long e ai kong tai-gi    →  tsit-má人lóng ē ài講台語
 Lí ài khì tī tâi-pak kap guá tsò-hué  →  你ài去tī台北kap我做伙
 ```
 
@@ -32,23 +32,20 @@ driven) and runs client-side in WebAssembly like
    separate syllables; continuous input is cut by the lattice.
 3. A word's cost is its negative log frequency, plus a penalty per syllable
    whose typed tone disagrees with the word's. A syllable no word covers stays
-   romanized, at a higher cost. Viterbi picks the cheapest path.
-4. Each chosen word is written in Hanji or in romanization (its dictionary
-   TL, tones restored) by how often published Han-Lo text — 台文通訊BONG報 —
+   romanized, at a higher cost.
+4. Each word can be written in Hanji or in romanization (its dictionary TL,
+   tones restored); the less usual script costs more, by how often published Han-Lo text — 台文通訊BONG報 —
    romanizes its reading, smoothed toward the LKK recommended-romanization
    list for readings that text rarely shows.
+5. A small language model of Han-Lo text (`models/hanlo.tslm`, 34.6 M
+   parameters, int8) reads the sentence from left to right, and a beam search
+   picks the path that costs and model together find likeliest
+   (`segmenter::search`). The model only scores words the dictionary gives
+   for what was typed.
 
-The page has no context model yet: a reading always takes its most frequent
-word and its most frequent script. `segmenter::search` adds one: a small
-language model of Han-Lo text (`models/hanlo.tslm`, 34.6 M parameters, int8)
-reads the sentence from left to right and a beam search keeps the paths of the
-lattice that word costs and model together find likeliest. The model only
-scores words the dictionary gives for what was typed. It is not on the page
-yet (roadmap phase 10).
-
-The page fetches the wasm module (≈245 KB), the gzipped index (≈1.3 MB) and
-the script counts (≈63 KB) from the same origin; there is no server-side
-code.
+The page runs the converter in a Web Worker, which fetches the wasm module
+(≈320 KB), the gzipped index (≈1.3 MB), the script counts (≈63 KB) and the
+model (≈35 MB) from the same origin; there is no server-side code.
 
 ## Layout
 
@@ -56,7 +53,7 @@ code.
 |---|---|
 | `crates/segmenter` | The converter: romanization parsing, reading index, lattice + Viterbi, script choice, search with the language model |
 | `crates/tinylm` | The language model's forward pass (int8, SIMD, no dependencies) |
-| `crates/tinylm-wasm` | Bindings to time it in a browser (`make bench`, `make beam-speed`) |
+| `crates/tinylm-wasm` | Bindings to time it in a browser (`make bench`) |
 | `data/script.tsv` | Hàn-Lô lām script counts, written by `make script` |
 | `models/` | The language model's weights, under their own licence (`models/LICENSE.md`) |
 | `crates/segmenter-wasm` | wasm-bindgen bindings for the page |
@@ -64,7 +61,7 @@ code.
 | `crates/train-script` | `make script`: tsbp → `script.tsv` (Hàn-Lô lām counts) and its score |
 | `crates/eval` | `make eval`: scores word and script choice on three sets; `tune` tries search settings |
 | `crates/lm-data` | `make lm-data`: tsbp, iCorpus and older Han-Lo collections as the language model's training text, and the converter's dev candidates |
-| `train/` | PyTorch training and comparison of the language model (`train/README.md`); not on the page yet |
+| `train/` | PyTorch training and comparison of the language model (`train/README.md`) |
 | `web/` | The page (HTML, CSS, TypeScript) |
 | `docs/roadmap.md` | Phases and the references behind them |
 
@@ -131,8 +128,9 @@ set.
 
 The score measures agreement with Kautian's Hanji choices, which the
 dictionary's frequencies do not always follow (`的` / `个`, `不` / `毋`). The
-sentences are CC BY-ND 3.0 TW and are used here for evaluation only: nothing
-learned from them is in the deployed page. The page opens with two of
+sentences are CC BY-ND 3.0 TW and are used here for evaluation only: no
+model or count is trained on them, and the search's four settings were tuned
+on the dev part of all three sets. The page opens with two of
 them, quoted unchanged: [3058](https://sutian.moe.edu.tw/und-hani/su/3058) and
 [5336](https://sutian.moe.edu.tw/und-hani/su/5336).
 
@@ -142,8 +140,8 @@ from the same dictionary, so its boundary F1 is partly circular. iCorpus
 words spelled with an ideographic description sequence (`⿰下昏暗`) are left
 out of the Hanji score.
 
-Current dev scores of the page's converter (v1 dictionary unigram + 4a script
-counts):
+Dev scores by word costs alone (v1 dictionary unigram + 4a script counts),
+the page's converter before phase 10:
 
 | Set | Input | hanji characters | sentences exact | word-boundary F1 |
 |---|---|---|---|---|
@@ -162,8 +160,8 @@ Hanji with one reading 96.7%. iCorpus segments more coarsely than the
 dictionary (觀察員 one word there), hence its low boundary precision (62.7%,
 recall 98.1%); no dev line is shared with a Kautian sentence.
 
-With the language model (`make eval MODEL=models/hanlo.tslm
-EVAL_DIR=build/eval-model`), not on the page yet:
+With the language model, as the page converts (`make eval
+MODEL=models/hanlo.tslm EVAL_DIR=build/eval-model`):
 
 | Set | Input | hanji characters | sentences exact | word-boundary F1 |
 |---|---|---|---|---|
@@ -213,7 +211,8 @@ The code is Apache-2.0 (`LICENSE`).
 
 The language model's weights in `models/` are not: they are adapted from 會意
 SJ-SR-10-31M (BopoMola, Nanako0129) and licensed under CC BY-SA 4.0, with the
-attribution in [`models/LICENSE.md`](models/LICENSE.md).
+attribution in [`models/LICENSE.md`](models/LICENSE.md), which the build copies
+to `MODEL-LICENSE.md` beside the weights on the deployed page.
 
 The dictionary index is built at deploy time from
 [TaigiKeyboard's merged dictionary](https://github.com/taigikeyboard/taigikeyboard/tree/main/dictionary)
@@ -227,6 +226,6 @@ deployed page.
 The script counts (`data/script.tsv`) are learned from 台文通訊BONG報
 (<https://tsbp.tgb.org.tw>) as collected in
 taigikeyboard/taigi-corpus (`data/normalized/tsbp.jsonl`, a private
-repository); only per-reading counts ship, not the text.
-The articles belong to their authors and the editors, and are used here
+repository), and the language model from them and the collections named in
+`models/LICENSE.md`; counts and weights ship, not the text. The articles belong to their authors and the editors, and are used here
 with authorization.

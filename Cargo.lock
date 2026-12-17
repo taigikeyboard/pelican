@@ -195,7 +195,6 @@ dependencies = [
 name = "tinylm-wasm"
 version = "0.1.0"
 dependencies = [
- "segmenter",
  "tinylm",
  "wasm-bindgen",
 ]

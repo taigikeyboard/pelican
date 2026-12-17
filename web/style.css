@@ -76,6 +76,25 @@ textarea {
   line-height: 2.6;
 }
 
+/* An answer that takes long enough to notice. */
+.words[aria-busy="true"] {
+  opacity: 0.45;
+  transition: opacity 0.2s 0.4s;
+}
+
+section:has(> .words[aria-busy="true"]) h2::after {
+  content: " 轉換中…";
+  color: var(--muted);
+  font-weight: normal;
+  animation: appear 0.2s 0.4s backwards;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
 .token {
   padding: 0 0.15em;
   margin: 0 0.1em;
