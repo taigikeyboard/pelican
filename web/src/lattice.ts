@@ -1,5 +1,5 @@
 // Draws the word lattice: the typed text as columns, every word as a box over
-// the columns it reads, the chosen path on the first row. Layout after the
+// the columns it reads, the chosen path marked. Layout after the
 // lattice of Mecari's demo page (https://google.github.io/mecari/).
 
 import type { Edge } from "./main.js";
@@ -92,11 +92,12 @@ function connected(all: LatticeNode[], first: number, last: number): LatticeNode
   return all.filter((n) => fromStart.has(n.start) && toEnd.has(n.end));
 }
 
-/** The chosen path on row 0, the others below it, cheap ones higher up. */
+/** Each node on the first row with room for it, cheapest first. The chosen
+ *  path gets no row of its own: it dips where a cheaper word was passed over. */
 function assignRows(shown: LatticeNode[]): number {
-  const rows: LatticeNode[][] = [shown.filter((n) => n.best)];
-  for (const n of shown.filter((m) => !m.best).sort((a, b) => a.cost - b.cost)) {
-    let row = 1;
+  const rows: LatticeNode[][] = [];
+  for (const n of [...shown].sort((a, b) => a.cost - b.cost)) {
+    let row = 0;
     while (rows[row]?.some((o) => o.start < n.end && n.start < o.end)) row += 1;
     n.row = row;
     (rows[row] ??= []).push(n);
