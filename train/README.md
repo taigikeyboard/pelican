@@ -6,6 +6,7 @@ epoch at full size.
 ```sh
 make huiyi lm-data                                                 # the base model, the text, the dev candidates
 uv run --project train python train/train.py full --base huiyi     # build/lm/runs/full/{model.pt,log.json}
+uv run --project train python train/train.py tuned --base full --sources tsbp icorpus --lr 5e-5   # a second stage on newer text
 uv run --project train python train/rerank.py full                 # build/lm/runs/full/rerank.json
 make train-check                                                   # tests and lint
 ```
@@ -20,7 +21,8 @@ make train-check                                                   # tests and l
 
 Tokens: one per Han character, one per toned syllable of the dictionary, `<roman>` for letters no dictionary word covers, `<sep>` for a
 stretch of punctuation, digits or a line end (`crates/corpora/src/lm.rs` writes them, for training text and converter output alike). A
-sequence starts with `<bos>` when the text is Han-Lo (tsbp) and with `<han>` when it is Hanji only (iCorpus).
+sequence starts with `<bos>` when the text is Han-Lo (tsbp), with `<han>` when it is Hanji only (iCorpus), and
+with a token of its own for each older collection (`data.py` `PROSE`, `crates/corpora/src/prose.rs`).
 
 Weights trained from 會意 are a derivative of it: CC BY-SA 4.0 with its attribution, not the code's Apache-2.0. `build/` is not
 committed.

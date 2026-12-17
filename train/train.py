@@ -2,6 +2,7 @@
 
     uv run --project train python train/train.py <run name> --base huiyi [--lora 16] [--lr 1e-4] ...
     uv run --project train python train/train.py <run name> --base none --layers 4 --width 256 ...
+    uv run --project train python train/train.py <run name> --base <earlier run> --sources tsbp icorpus ...
 
 Reads `make lm-data`'s files, writes `build/lm/runs/<run name>/`: `model.pt` (the weights with the lowest dev loss) and `log.json`
 (arguments, data hashes, dev loss after every evaluation).
@@ -28,7 +29,7 @@ CTX = 64
 def arguments():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("name")
-    p.add_argument("--base", choices=["huiyi", "none"], required=True, help="start from 會意, or from random weights")
+    p.add_argument("--base", required=True, help="start from 會意 (huiyi), random weights (none) or an earlier run (its name)")
     p.add_argument("--lora", type=int, default=0, help="LoRA rank; 0 trains every weight")
     p.add_argument("--layers", type=int, default=4, help="with --base none")
     p.add_argument("--width", type=int, default=256, help="with --base none")
@@ -46,8 +47,12 @@ def arguments():
     p.add_argument("--steps", type=int, help="stop after this many steps (smoke run)")
     p.add_argument("--seed", type=int, default=1)
     args = p.parse_args()
-    if args.lora and args.base == "none":
+    if args.lora and args.base != "huiyi":
         p.error("--lora needs --base huiyi")
+    if args.base == args.name:
+        p.error("a run cannot overwrite its own base")
+    if not set(args.sources) & set(data.SCORED):
+        p.error("--sources needs tsbp or icorpus: the dev loss comes from them")
     return args
 
 
@@ -62,6 +67,13 @@ def build(args):
     config, tokens, tensors = sjtl.read(BUILD / "huiyi/tinylm.sjtl")
     vocab = data.extend_vocab(tokens, readings, syllables)
     n_new = len(vocab.tokens) - len(tokens)
+    if args.base not in ("huiyi", "none"):
+        saved = torch.load(BUILD / "lm/runs" / args.base / "model.pt", weights_only=True)
+        if saved["tokens"] != vocab.tokens:
+            sys.exit(f"{args.base} has another vocabulary")
+        model = LM(Config(**saved["config"] | {"dropout": args.dropout}))
+        model.load_tensors(saved["tensors"])
+        return model, vocab
     if args.base == "none":
         return LM(Config(args.layers, args.heads, args.width, CTX, len(vocab.tokens), args.dropout)), vocab
     model = LM(Config(**config, vocab=len(vocab.tokens), dropout=args.dropout, lora=args.lora), n_new)
@@ -88,7 +100,7 @@ def dev_loss(model, vocab, articles, on, selected):
     model.eval()
     sums = {}
     syllables = torch.tensor([t[-1] in "123456789" and t[0].isascii() for t in vocab.tokens], device=on)
-    for source in data.FIRST:
+    for source in data.SCORED:
         seqs = data.sequences([a for a in articles if a.source == source], vocab, CTX, seed=0)
         for ids in data.batches(seqs, 4096):
             ids = ids.to(on)
@@ -107,9 +119,9 @@ def dev_loss(model, vocab, articles, on, selected):
 
     classes = ("han", "syllable", "sep")
     return (
-        # What picks the checkpoint: the sources the run trains on.
-        {"selected": mean(*((source, c) for source in selected for c in classes))}
-        | {source: mean(*((source, c) for c in classes)) for source in data.FIRST}
+        # What picks the checkpoint: the scored sources the run trains on.
+        {"selected": mean(*((source, c) for source in data.SCORED if source in selected for c in classes))}
+        | {source: mean(*((source, c) for c in classes)) for source in data.SCORED}
         | {f"tsbp-{c}": mean(("tsbp", c)) for c in classes}
     )
 
@@ -135,6 +147,8 @@ def main():
     trained = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"{sum(p.numel() for p in model.parameters()):,} parameters, {trained:,} trained, on {on}")
 
+    if args.base not in ("huiyi", "none"):
+        files["base"] = BUILD / "lm/runs" / args.base / "model.pt"
     log = {
         "arguments": vars(args),
         "torch": torch.__version__,

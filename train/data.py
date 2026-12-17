@@ -8,8 +8,13 @@ import torch
 from sjtl import BOS, PAD, UNK
 
 # First token of a sequence: `<bos>` before Han-Lo text (tsbp), `<han>` before text written in Hanji only (iCorpus), so the news
-# text teaches words without teaching that ê is written 的.
-FIRST = {"tsbp": "<bos>", "icorpus": "<han>"}
+# text teaches words without teaching that ê is written 的. The older collections each have their own for the same reason: their
+# authors romanize other words than tsbp's.
+SCORED = {"tsbp": "<bos>", "icorpus": "<han>"}
+PROSE = [
+    "ungian_guliau_supin", "nmtl_dadwt", "khinhoan_pojbh", "kipsupin_2009", "tgb_tongsin", "taigi_bible_nt", "kok4hau7",
+]
+FIRST = SCORED | {source: f"<{source}>" for source in PROSE}
 
 
 @dataclass
@@ -41,16 +46,17 @@ def read_syllables(path):
 
 
 def extend_vocab(base, readings, syllables):
-    """The pretrained tokens, then `<han>`, `<roman>`, the dictionary's characters they lack, and its toned syllables."""
+    """The pretrained tokens, then `<han>`, `<roman>`, the dictionary's characters they lack, its toned syllables, and the first
+    tokens of the older collections."""
     known = set(base)
     characters = sorted({c for c, _, _ in readings} - known)
-    return Vocab([*base, "<han>", "<roman>", *characters, *sorted(syllables)])
+    return Vocab([*base, "<han>", "<roman>", *characters, *sorted(syllables), *(FIRST[s] for s in PROSE)])
 
 
 def new_rows(vocab, base_emb, readings):
     """Embedding rows of the tokens past `base_emb`: a syllable starts as the frequency-weighted mean of the characters read so
-    (toned; toneless when no character has that tone), a character as the mean of the characters sharing its readings, `<han>` as
-    `<bos>`. What has no such character starts as the mean of the rest."""
+    (toned; toneless when no character has that tone), a character as the mean of the characters sharing its readings, a first token
+    as `<bos>`. What has no such character starts as the mean of the rest."""
     n = len(base_emb)
     toned, toneless, of_character = defaultdict(list), defaultdict(list), defaultdict(list)
     for character, syllable, frequency in readings:
@@ -66,7 +72,7 @@ def new_rows(vocab, base_emb, readings):
         return (base_emb[list(rows)] * (w / w.sum())[:, None]).sum(0)
 
     def start(token):
-        if token == "<han>":
+        if token in FIRST.values():
             return base_emb[BOS]
         if token in of_character:
             shared = [(row, f * g) for s, f in of_character[token] for row, g in toned[s]]
@@ -83,6 +89,9 @@ def new_rows(vocab, base_emb, readings):
 def read_articles(path, vocab):
     with open(path, encoding="utf-8") as f:
         rows = [line.rstrip("\n").split("\t") for line in f]
+    unknown = {source for source, _, _ in rows} - set(FIRST)
+    if unknown:
+        raise ValueError(f"{path}: no first token for {sorted(unknown)}")
     return [Article(source, vocab.encode(units)) for source, _, units in rows]
 
 

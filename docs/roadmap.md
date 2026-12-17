@@ -23,7 +23,7 @@ reference for the TaigiKeyboard engine, which keeps its own implementation
 | 5 | End-to-end evaluation: iCorpus split with exact readings (word choice) and tsbp with share-sampled readings (word + script); paired fixes / breaks test | Done |
 | 6 | Spike: stock 會意 forward pass in Rust → wasm (SIMD128), timed in desktop and phone browsers; sets the time budget, go / no-go for phases 7–10 | Done: fits on desktop, phases 7–10 go |
 | 7 | Word-level lattice: nodes are (span, hanzi, tl, script); k-best over them, candidates deduplicated by output text; oracle rate by sentence length | Done: ranking is the limit, not candidate recall |
-| 8 | Neural re-ranker training: 會意 continued on Taigi Han-Lo text, vocabulary extended with toned romanized syllables; full fine-tune vs LoRA vs a from-scratch small model | Done: full fine-tune (`full-1e-4`) goes to phase 9 |
+| 8 | Neural re-ranker training: 會意 continued on Taigi Han-Lo text, vocabulary extended with toned romanized syllables; full fine-tune vs LoRA vs a from-scratch small model | Done: full fine-tune on all collections, then on tsbp and iCorpus (`wide-tuned`), goes to phase 9 |
 | 9 | Rust inference in `segmenter` (int8), parity with PyTorch on the int8 export, fusion tuned on dev, ship gate on dev then holdout | Pending |
 | 10 | Page: model loaded with the dictionary, Web Worker, CC BY-SA attribution | Pending |
 | — | `(hanzi, tl)` word bigram (iCorpus) and character n-gram rescoring — the previous phases 5–6; phase 7 found ranking to be the limit; re-decided after the phase 9 beam, which ranks with context itself | Re-decide |
@@ -389,11 +389,12 @@ oracle.rs`, printed by `make eval`):
 - Licence: weights derived from 會意 ship under CC BY-SA 4.0 with its full
   attribution (Wikipedia contributors, Tatoeba contributors, the OPUS
   OpenSubtitles citation, from its release notes); code stays Apache-2.0, as
-  BopoMola splits them. tsbp use is authorized (USER 2026-12-13); a model
+  BopoMola splits them. Use of tsbp (USER 2026-12-13) and of the other
+  taigi-corpus collections (USER 2026-12-17) is authorized; a model
   trained for many epochs can still memorize passages, so early stopping
   on dev stays.
 
-Results 2026-12-17 (`crates/corpora/src/lm.rs`, `crates/lm-data`,
+Results 2026-12-17, first round: tsbp and iCorpus only (`crates/corpora/src/lm.rs`, `crates/lm-data`,
 `crates/eval/src/candidates.rs`, `train/`; how to run: `train/README.md`):
 
 - Text: tsbp train 1,374 articles / 1.50 M tokens, iCorpus train 1,795 /
@@ -429,7 +430,7 @@ Results 2026-12-17 (`crates/corpora/src/lm.rs`, `crates/lm-data`,
   | | toneless | 30.2 | 40.0 | 47.2 | 47.4 |
   | | continuous | 29.1 | 38.6 | 45.4 | 45.8 |
 
-- Picked: `full-1e-4`, α ≈ 1 (flat from 0.7 to 2). `full-3e-4` does not
+- Best of this round: `full-1e-4`, α ≈ 1 (flat from 0.7 to 2). `full-3e-4` does not
   differ from it in any set (paired p ≥ 0.11).
 - The small model is close. On tsbp it is level; on Kautian and iCorpus it
   loses (top 64, every form p < 0.04). Three times the epochs barely helped,
@@ -442,6 +443,49 @@ Results 2026-12-17 (`crates/corpora/src/lm.rs`, `crates/lm-data`,
   (same 500), Kautian hardly gains, and tsbp does not improve.
 - Limits: one seed; α was tuned on the sentences tested, so the p-values
   describe and are no ship evidence; holdout was not scored.
+
+Results 2026-12-17, second round: older collections added
+(`crates/corpora/src/prose.rs`):
+
+- Text: seven more taigi-corpus collections, 11.85 M tokens, 13.88 M with
+  tsbp and iCorpus: `ungian_guliau_supin` 6.18 M, `khinhoan_pojbh` 2.15 M,
+  `kipsupin_2009` 1.65 M, `nmtl_dadwt` 0.79 M, `taigi_bible_nt` 0.71 M,
+  `tgb_tongsin` 0.36 M, `kok4hau7` 0.01 M. Vocabulary 18,296. Dev and the
+  first round's training text are unchanged.
+- Cleaning: private-use and composed characters mapped to Unicode, older
+  nasal and tone spellings to TL; lines with any other such character are
+  dropped. Left out: lines with a clause of 8 tokens or more that the
+  training text, dev or holdout of tsbp and iCorpus already has, articles
+  made mostly of such lines, and articles mostly in romanization.
+- Not used: Kautian's example sentences (CC BY-ND, and the out-of-domain
+  test), and `sinpak_900leku`, which repeats them (295 long clauses shared).
+- Each collection starts with a token of its own, so its spelling habits stay
+  apart from tsbp's. A second stage then tunes on tsbp and iCorpus alone.
+- Dev loss on tsbp and iCorpus, and exact sentences with the top 64, same
+  2,000 sentences per set as above:
+
+  | Run | Both | Minutes | Kautian written / toneless / continuous | iCorpus | tsbp | Mean |
+  |---|---|---|---|---|---|---|
+  | `full-1e-4` (first round) | 3.62 | 51 | 37.8 / 16.1 / 13.5 | 57.2 / 25.6 / 23.3 | 67.4 / 47.2 / 45.4 | 37.06 |
+  | `wide`: 會意 on all text, 3 epochs | 3.70 | 98 | 37.1 / 16.7 / 14.2 | 55.1 / 24.7 / 22.4 | 66.7 / 46.6 / 45.0 | 36.51 |
+  | `wide-tuned`: then tsbp and iCorpus | 3.58 | +26 | 39.1 / 17.6 / 14.8 | 56.4 / 25.2 / 22.9 | 68.0 / 47.9 / 46.1 | 37.56 |
+  | `wide-4x256`: 7.9 M from scratch, all text | 3.98 | 61 | 36.5 / 16.9 / 14.1 | 53.0 / 22.2 / 20.1 | 67.0 / 47.0 / 45.5 | 35.79 |
+  | `wide-4x256-tuned`: then tsbp and iCorpus | 3.85 | +13 | 38.7 / 16.8 / 14.1 | 54.8 / 23.6 / 21.5 | 67.2 / 47.5 / 46.0 | 36.68 |
+
+- Picked: `wide-tuned`, α ≈ 1. The gain over `full-1e-4` is small, +0.5
+  points on the mean: Kautian improves in every form (p ≤ 0.01), tsbp leans
+  up without being clear (p 0.06 to 0.19), iCorpus written drops 0.9
+  (p 0.03).
+- Not from seeing test sentences: 35 of the 2,000 Kautian sentences, 16 of
+  tsbp and 2 of iCorpus have a clause of 5 tokens or more that only the new
+  collections hold. Without them the mean still gains 0.5 (36.82 to 37.30)
+  and Kautian's p stays at or below 0.011; the same holds down to 3 tokens.
+- The second stage is needed: `wide` alone is below `full-1e-4`.
+- The small model gains more (35.76 to 36.68) and is now level with
+  `full-1e-4` on Kautian and tsbp, still behind on iCorpus (p < 0.001). The
+  fallback for phase 9 is `wide-4x256-tuned`.
+- Limits: as in the first round. The first round's text was not given a
+  second stage, so more text and the lower second rate are not told apart.
 
 Changes to the plan above:
 

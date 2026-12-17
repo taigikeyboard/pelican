@@ -133,9 +133,24 @@ compare:
 # compared on (2,000 sentences per set, 64 candidates each).
 LM_DATA := build/lm/data
 
-lm-data: $(EVAL_DEPS) $(SCRIPT_DEPS) | build/index.tsv build/script.tsv
+# Older Han-Lo text of taigi-corpus, the fullest collection first: a later
+# one adds only what the earlier ones lack. PROSE_DIR=<taigi-corpus>/data/
+# normalized: a local checkout. Not sinpak_900leku: a third of it is Kautian's
+# example sentences, which are only scored.
+PROSE_COMMIT := 3fbb7bb03a726cd4fbc4ed3602114ebb6f7d198d
+PROSE_NAMES := ungian_guliau_supin nmtl_dadwt khinhoan_pojbh kipsupin_2009 tgb_tongsin taigi_bible_nt kok4hau7
+PROSE_CACHE := build/prose-$(PROSE_COMMIT)
+PROSE_DIR ?= $(PROSE_CACHE)
+PROSE := $(PROSE_NAMES:%=$(PROSE_DIR)/%.jsonl)
+
+$(PROSE_CACHE)/%.jsonl:
+	mkdir -p $(PROSE_CACHE)
+	curl -fsSL --retry 3 -o $@.part https://raw.githubusercontent.com/taigikeyboard/taigi-corpus/$(PROSE_COMMIT)/data/normalized/$*.jsonl
+	mv $@.part $@
+
+lm-data: $(EVAL_DEPS) $(SCRIPT_DEPS) $(PROSE) | build/index.tsv build/script.tsv
 	mkdir -p $(LM_DATA)
-	cargo run --release -q -p lm-data -- build/index.tsv $(TSBP) $(ICORPUS) $(LM_DATA)
+	cargo run --release -q -p lm-data -- build/index.tsv $(TSBP) $(ICORPUS) $(LM_DATA) $(PROSE)
 	$(EVAL) candidates build/index.tsv build/script.tsv $(EXAMPLES) $(ICORPUS) $(TSBP) 2000 64 $(LM_DATA)/candidates.tsv
 
 script: $(SCRIPT_DEPS) | build/index.tsv

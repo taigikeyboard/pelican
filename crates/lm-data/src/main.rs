@@ -1,11 +1,13 @@
-//! `lm-data <index.tsv> <tsbp.jsonl> <icorpus_hanji.jsonl> <out dir>`
+//! `lm-data <index.tsv> <tsbp.jsonl> <icorpus_hanji.jsonl> <out dir> [<prose.jsonl>...]`
 //!
 //! The text `train/` trains the language model on (roadmap phase 8):
 //!
 //! - `train.tsv`, `dev.tsv`: `source\tarticle\tunits`, one article per line,
 //!   units as `corpora::lm` writes them. The splits are the evaluation's;
 //!   holdout articles are never written, and a train article that shares a
-//!   fifth of its long clauses with dev or holdout is left out.
+//!   fifth of its long clauses with dev or holdout is left out. The prose
+//!   files (`corpora::prose`), each a source named after its file, are train
+//!   only; they reprint each other, so what an earlier source has is left out.
 //! - `readings.tsv`: `character\tsyllable\tfrequency`, every Hanji of the
 //!   dictionary with its toned readings: what a new token's embedding starts
 //!   from.
@@ -18,16 +20,18 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use corpora::hanji::HanjiReader;
-use corpora::{Split, icorpus, lm, split_of, tsbp};
+use corpora::{Split, icorpus, lm, prose, split_of, tsbp};
 use segmenter::{Index, is_han, parse_reading, reading_key};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [index, tsbp, icorpus, out] = args.as_slice() else {
-        eprintln!("usage: lm-data <index.tsv> <tsbp.jsonl> <icorpus_hanji.jsonl> <out dir>");
+    let [index, tsbp, icorpus, out, prose @ ..] = args.as_slice() else {
+        eprintln!(
+            "usage: lm-data <index.tsv> <tsbp.jsonl> <icorpus_hanji.jsonl> <out dir> [<prose.jsonl>...]"
+        );
         return ExitCode::from(2);
     };
-    match run(index, tsbp, icorpus, Path::new(out)) {
+    match run(index, tsbp, icorpus, Path::new(out), prose) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("lm-data: {error}");
@@ -36,7 +40,13 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(index: &str, tsbp: &str, icorpus: &str, out: &Path) -> Result<(), Box<dyn Error>> {
+fn run(
+    index: &str,
+    tsbp: &str,
+    icorpus: &str,
+    out: &Path,
+    prose: &[String],
+) -> Result<(), Box<dyn Error>> {
     let index_tsv = std::fs::read_to_string(index)?;
     let index = Index::from_tsv(&index_tsv)?;
     let reader = HanjiReader::from_index_tsv(&index_tsv);
@@ -76,10 +86,43 @@ fn run(index: &str, tsbp: &str, icorpus: &str, out: &Path) -> Result<(), Box<dyn
         before - articles.len()
     );
 
+    let mut sources = vec!["tsbp", "icorpus"];
+    let mut seen: HashSet<String> = articles
+        .iter()
+        .flat_map(|(_, _, _, units)| long_clauses(units))
+        .collect();
+    for path in prose {
+        let source = Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("a prose file has no name")?;
+        sources.push(source);
+        let (mut romanized, mut reprints, mut lost) = (0, 0, 0);
+        for article in tsbp::parse(&std::fs::read_to_string(path)?)? {
+            let mut lines: Vec<Vec<lm::Unit>> = Vec::new();
+            for line in article.text.lines() {
+                match prose::clean_line(line) {
+                    Some(line) => lines.push(lm::from_tsbp(&line, &index, &reader)),
+                    None => lost += 1,
+                }
+            }
+            if mostly_romanized(&lines) {
+                romanized += 1;
+            } else if let Some(units) = fresh(lines, &scored, &mut seen) {
+                articles.push((source, article.id, Split::Train, units));
+            } else {
+                reprints += 1;
+            }
+        }
+        println!(
+            "{source}: left out {romanized} romanized articles, {reprints} reprints, {lost} unreadable lines"
+        );
+    }
+
     std::fs::create_dir_all(out)?;
     for split in [Split::Train, Split::Dev] {
         let mut tsv = String::new();
-        for source in ["tsbp", "icorpus"] {
+        for &source in &sources {
             let (mut count, mut total) = (0, 0);
             for (_, id, _, units) in articles
                 .iter()
@@ -89,7 +132,9 @@ fn run(index: &str, tsbp: &str, icorpus: &str, out: &Path) -> Result<(), Box<dyn
                 count += 1;
                 total += units.len();
             }
-            println!("{} {source}: {count} articles, {total} units", split.name());
+            if count > 0 {
+                println!("{} {source}: {count} articles, {total} units", split.name());
+            }
         }
         std::fs::write(out.join(format!("{}.tsv", split.name())), tsv)?;
     }
@@ -116,6 +161,42 @@ fn long_clauses(units: &[lm::Unit]) -> Vec<String> {
         .filter(|clause| clause.len() >= 8)
         .map(lm::line)
         .collect()
+}
+
+/// Text in romanization only says nothing about when to write Hanji.
+fn mostly_romanized(lines: &[Vec<lm::Unit>]) -> bool {
+    let count = |class: fn(&lm::Unit) -> bool| lines.iter().flatten().filter(|u| class(u)).count();
+    count(|u| matches!(u, lm::Unit::Syllable(_))) > count(|u| matches!(u, lm::Unit::Han(_)))
+}
+
+/// The article's lines without the ones `seen` (which starts with all of
+/// `scored`) has; their long clauses join `seen`. `None` when a fifth of its long clauses is scored or
+/// half is seen: its short lines are then a reprint's too.
+fn fresh(
+    lines: Vec<Vec<lm::Unit>>,
+    scored: &HashSet<String>,
+    seen: &mut HashSet<String>,
+) -> Option<Vec<lm::Unit>> {
+    let clauses: Vec<Vec<String>> = lines.iter().map(|l| long_clauses(l)).collect();
+    let count = |set: &HashSet<String>| {
+        clauses
+            .iter()
+            .flatten()
+            .filter(|c| set.contains(*c))
+            .count()
+    };
+    let (all, scored, known) = (clauses.iter().flatten().count(), count(scored), count(seen));
+    if (scored > 0 && scored * 5 >= all) || (known > 0 && known * 2 >= all) {
+        return None;
+    }
+    let mut units = Vec::new();
+    for (line, clauses) in lines.into_iter().zip(clauses) {
+        if !clauses.iter().any(|c| seen.contains(c)) {
+            units.extend(line);
+            seen.extend(clauses);
+        }
+    }
+    (!units.is_empty()).then_some(units)
 }
 
 type Readings = BTreeMap<(char, String), u64>;
@@ -154,6 +235,30 @@ fn readings(index_tsv: &str) -> (Readings, Syllables) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_seen_line_is_left_out_and_a_reprint_whole() {
+        let line = |text: &str| -> Vec<lm::Unit> {
+            let mut units: Vec<_> = text.chars().map(lm::Unit::Han).collect();
+            units.push(lm::Unit::Boundary);
+            units
+        };
+        let (a, b, c) = ("一二三四五六七八", "二三四五六七八九", "三四五六七八九十");
+        let none = HashSet::new();
+        let mut seen = HashSet::from([lm::line(&line(a)[..8])]);
+        // One long clause of three is seen: the line goes, the rest stays.
+        let units = fresh(
+            vec![line(a), line(b), line("短"), line(c)],
+            &none,
+            &mut seen,
+        )
+        .unwrap();
+        assert_eq!(units, [line(b), line("短"), line(c)].concat());
+        // Now all are: the short line goes with them.
+        assert_eq!(fresh(vec![line(b), line("短")], &none, &mut seen), None);
+        let scored = HashSet::from([lm::line(&line(a)[..8])]);
+        assert_eq!(fresh(vec![line(a)], &scored, &mut HashSet::new()), None);
+    }
 
     #[test]
     fn readings_pair_characters_with_syllables() {
