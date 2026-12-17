@@ -86,7 +86,6 @@ section:has(> .words[aria-busy="true"]) h2::after {
   content: " 轉換中…";
   color: var(--muted);
   font-weight: normal;
-  white-space: nowrap;
   animation: appear 0.2s 0.4s backwards;
 }
 
