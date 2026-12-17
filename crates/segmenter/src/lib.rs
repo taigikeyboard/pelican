@@ -17,21 +17,27 @@
 //!   romanization (Hàn-Lô lām), the script published text uses less at a
 //!   cost;
 //! - the cheapest path wins (`convert`), or the `n` cheapest with different
-//!   texts (`n_best`).
+//!   texts (`n_best`), or the one a language model and the costs agree on
+//!   (`search`).
 //!
 //! Everything else in the text (punctuation, Hanji, digits) passes through.
 
+mod beam;
 mod index;
+mod language_model;
 mod n_best;
 mod romanization;
 mod script;
 mod script_choice;
+pub mod units;
 
 use std::collections::HashSet;
 
 use unicode_normalization::UnicodeNormalization;
 
+pub use beam::{Found, Search, search};
 pub use index::{Entry, Index, ParseError};
+pub use language_model::{LanguageModel, LoadError};
 pub use romanization::{Syllable, is_tone_mark, parse_reading, parse_syllable, reading_key};
 pub use script::{is_attached_mark, is_digit, is_han, is_hyphen, is_roman_letter};
 pub use script_choice::ScriptModel;
@@ -229,7 +235,9 @@ fn starts_syllable(c: char) -> bool {
 /// comes back as typed.
 pub fn convert(index: &Index, scripts: Option<&ScriptModel>, text: &str) -> Analysis {
     let chars: Vec<char> = text.chars().collect();
-    let mut segments = segments(index, scripts, &chars, 1);
+    let mut segments = segments(index, scripts, &chars, |run, start, edges| {
+        n_best::n_best(run, start, edges, 1)
+    });
     let picks = vec![0; segments.len()];
     let tokens = tokens(&chars, &segments, &picks, true);
     let mut analysis = Analysis {
@@ -260,7 +268,9 @@ pub fn n_best(
     n: usize,
 ) -> Vec<Conversion> {
     let chars: Vec<char> = text.chars().collect();
-    let segments = segments(index, scripts, &chars, n);
+    let segments = segments(index, scripts, &chars, |run, start, edges| {
+        n_best::n_best(run, start, edges, n)
+    });
     // Per segment which path is taken, over all segments so far.
     let mut picks: Vec<(f64, Vec<usize>)> = vec![(0.0, Vec::new())];
     for segment in &segments {
@@ -322,6 +332,8 @@ struct Choice {
 /// both cheapest first.
 struct LatticeEdge {
     edge: Edge,
+    /// Where each of its syllables ends, counted like the edge's offsets.
+    syllable_ends: Vec<usize>,
     words: Vec<Candidate>,
     choices: Vec<Choice>,
 }
@@ -333,6 +345,7 @@ impl LatticeEdge {
                 cost: edge.cost,
                 written: Written::AsTyped,
             }],
+            syllable_ends: vec![edge.end],
             edge,
             words: Vec::new(),
         }
@@ -357,11 +370,13 @@ enum Segment {
     },
 }
 
+/// Cuts the text into segments; `paths(run, run_start, edges)` picks the
+/// paths of each run.
 fn segments(
     index: &Index,
     scripts: Option<&ScriptModel>,
     chars: &[char],
-    n: usize,
+    mut paths: impl FnMut(&[char], usize, &[LatticeEdge]) -> Vec<n_best::Path>,
 ) -> Vec<Segment> {
     let mut segments = Vec::new();
     let mut start = 0;
@@ -372,7 +387,7 @@ fn segments(
             let run = &chars[start..end];
             let edges = lattice(index, scripts, run, start);
             segments.push(Segment::Run {
-                paths: n_best::n_best(run, start, &edges, n),
+                paths: paths(run, start, &edges),
                 edges,
             });
             end
@@ -477,6 +492,13 @@ struct SyllableSpan {
     known: bool,
 }
 
+/// Known syllables in a row: their joined toneless key, typed tones and ends.
+struct Chain {
+    key: String,
+    tones: Vec<Option<u8>>,
+    ends: Vec<usize>,
+}
+
 /// Every edge of the run's lattice: dictionary words over chains of known
 /// syllables, and romanized edges that keep every position reachable.
 fn lattice(
@@ -498,12 +520,17 @@ fn lattice(
 
     for (start, spans) in syllables.iter().enumerate() {
         // Words: chains of known syllables whose joined key is in the index.
-        let mut frontier: Vec<(usize, String, Vec<Option<u8>>)> = spans
+        let mut frontier: Vec<Chain> = spans
             .iter()
             .filter(|s| s.known)
-            .map(|s| (s.end, s.syllable.base.clone(), vec![s.syllable.tone]))
+            .map(|s| Chain {
+                key: s.syllable.base.clone(),
+                tones: vec![s.syllable.tone],
+                ends: vec![s.end],
+            })
             .collect();
-        while let Some((end, key, tones)) = frontier.pop() {
+        while let Some(Chain { key, tones, ends }) = frontier.pop() {
+            let end = ends[ends.len() - 1];
             let entries = index.entries(&key);
             if !entries.is_empty() {
                 let mut scored: Vec<(f64, &Entry)> = entries
@@ -545,6 +572,7 @@ fn lattice(
                             scored[0].0,
                         )
                     },
+                    syllable_ends: ends.iter().map(|end| run_start + end).collect(),
                     words,
                     choices: choices(scripts, &scored),
                 });
@@ -557,9 +585,11 @@ fn lattice(
                     .flatten()
                     .filter(|s| s.known)
                 {
-                    let mut tones = tones.clone();
-                    tones.push(span.syllable.tone);
-                    frontier.push((span.end, format!("{key}-{}", span.syllable.base), tones));
+                    frontier.push(Chain {
+                        key: format!("{key}-{}", span.syllable.base),
+                        tones: [&tones[..], &[span.syllable.tone]].concat(),
+                        ends: [&ends[..], &[span.end]].concat(),
+                    });
                 }
             }
         }
@@ -893,8 +923,13 @@ mod tests {
         assert_eq!(lam("e，beh"), "ê，beh");
     }
 
-    /// Every path through a run's lattice, dead ends left out.
-    fn every_path(run: &[char], edges: &[LatticeEdge]) -> Vec<n_best::Path> {
+    /// Every path through a run's lattice, dead ends left out. Edge offsets
+    /// count from `run_start`.
+    pub(crate) fn every_path(
+        run: &[char],
+        run_start: usize,
+        edges: &[LatticeEdge],
+    ) -> Vec<n_best::Path> {
         let mut open = vec![(
             0,
             n_best::Path {
@@ -910,14 +945,14 @@ mod tests {
             }
             let start = run_end(run, end, is_separator);
             for (edge, e) in edges.iter().enumerate() {
-                if e.edge.start != start {
+                if e.edge.start - run_start != start {
                     continue;
                 }
                 for (choice, c) in e.choices.iter().enumerate() {
                     let mut path = path.clone();
                     path.cost += c.cost;
                     path.steps.push(n_best::Step { edge, choice });
-                    open.push((e.edge.end, path));
+                    open.push((e.edge.end - run_start, path));
                 }
             }
         }
@@ -939,7 +974,7 @@ mod tests {
         for text in ["khi--ah", "khìe", "e khi-e", "khixe", "ke-khi", "ê"] {
             for scripts in [None, Some(&model)] {
                 let chars: Vec<char> = text.chars().collect();
-                let paths = every_path(&chars, &lattice(&index, scripts, &chars, 0));
+                let paths = every_path(&chars, 0, &lattice(&index, scripts, &chars, 0));
                 let mut expected: Vec<(String, f64)> = Vec::new();
                 for path in paths {
                     let cost = path.cost;

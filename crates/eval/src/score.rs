@@ -161,13 +161,6 @@ pub struct WordSentence {
     pub script: ScriptCounts,
 }
 
-impl WordSentence {
-    /// Every Hanji right and every word in the author's script.
-    pub fn han_lo_exact(&self) -> bool {
-        self.sentence.hanji_exact() && self.script.all.0 == self.script.all.1
-    }
-}
-
 /// Scores `output` against gold words aligned by letter offsets.
 ///
 /// - Hanji: the Han characters of the gold Hanji words against those of the
@@ -460,7 +453,6 @@ mod tests {
         assert_eq!(scored.script.all, (2, 3));
         assert_eq!(scored.script.romanized, (0, 1));
         assert_eq!(scored.script.single_reading, (2, 2));
-        assert!(!scored.han_lo_exact());
     }
 
     fn gold(letters: usize, hanji: Option<&str>) -> GoldWord {
@@ -480,7 +472,7 @@ mod tests {
         let analysis = convert(&index, "tsittsiong");
         let scored = score_words(&[gold(4, Some("一")), gold(6, Some("種"))], &analysis);
         assert_eq!(scored.script.all, (2, 2));
-        assert!(scored.han_lo_exact());
+        assert!(scored.sentence.hanji_exact());
     }
 
     #[test]

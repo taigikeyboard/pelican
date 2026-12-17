@@ -4,10 +4,11 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Romanized Taiwanese to Hanji: dictionary lattice + Viterbi"
+description = "Romanized Taiwanese to Hanji: dictionary lattice, Viterbi, language model beam"
 
 [dependencies]
 serde = { version = "1", features = ["derive"], optional = true }
+tinylm = { workspace = true }
 unicode-normalization = "0.1"
 
 [features]

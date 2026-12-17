@@ -1,0 +1,60 @@
+{
+ "sha256": "15622009884f9be516b640969f46d704ed7166b1daafac2b61678698593b29c3",
+ "texts": [
+  {
+   "first": "<bos>",
+   "units": "我 beh4 去 台 北 <sep>",
+   "ll": -23.44588925586493
+  },
+  {
+   "first": "<bos>",
+   "units": "我 欲 去 台 北 <sep>",
+   "ll": -23.44588925586493
+  },
+  {
+   "first": "<bos>",
+   "units": "i1 e5 朋 友 ma7 tsin1 好 <sep> li2 leh4 <sep>",
+   "ll": -33.6764166605457
+  },
+  {
+   "first": "<han>",
+   "units": "伊 的 朋 友 嘛 真 好 <sep>",
+   "ll": -21.962843900860207
+  },
+  {
+   "first": "<han>",
+   "units": "今 仔 日 天 氣 誠 好 <sep>",
+   "ll": -19.02264440969155
+  },
+  {
+   "first": "<bos>",
+   "units": "gua2 kah4 <roman> 去 看 電 影 <sep>",
+   "ll": -35.624553785017326
+  },
+  {
+   "first": "<bos>",
+   "units": "☃ 我 <sep>",
+   "ll": -11.623682528780343
+  },
+  {
+   "first": "<bos>",
+   "units": "去 khi3 <roman> 愛 我 ai3 gua2",
+   "ll": -26.606702845090744
+  },
+  {
+   "first": "<bos>",
+   "units": "ai3 uan5 灣 電 我 ai3 <sep> 灣",
+   "ll": -37.16946853333525
+  },
+  {
+   "first": "<bos>",
+   "units": "大 tai5 <sep> gua2 愛 影 khi3 我 的",
+   "ll": -33.146289579754814
+  },
+  {
+   "first": "<bos>",
+   "units": "<sep> <sep> <sep> uan5 ah4 <sep> 灣 電 大 <sep> e5 影 gua2 ai3 ah4 影 台 影 影 gua2 啊 <sep> 大 ah4 uan5 我 看 uan5 啊 我",
+   "ll": -129.82794875739256
+  }
+ ]
+}

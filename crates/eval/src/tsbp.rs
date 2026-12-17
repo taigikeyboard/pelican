@@ -6,7 +6,8 @@
 //! Hanji word as one of its readings drawn by its frequency share with a
 //! fixed seed — the most frequent reading would hide exactly the errors a
 //! context model should fix. Expected: the author's Hanji for Hanji words,
-//! and every word in the author's script.
+//! and every word in the author's script. A sentence is exact when the text
+//! shown is the author's, readings of romanized words included.
 
 use std::error::Error;
 
@@ -15,7 +16,9 @@ use corpora::tsbp::{self, Article, Item, Word};
 use corpora::{Split, fnv1a};
 use segmenter::{Index, ScriptModel, is_han};
 
-use crate::oracle::{self, Oracle};
+use crate::converter::Converter;
+use crate::oracle::Oracle;
+use crate::parallel::parallel;
 use crate::report::{Rows, Texts, Totals};
 use crate::score::{self, Form, GoldWord};
 
@@ -25,14 +28,15 @@ pub fn run(
     tsbp_path: &str,
     set: Split,
     rows: &str,
+    model: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
     let index_tsv = std::fs::read_to_string(index)?;
-    let index = segmenter::Index::from_tsv(&index_tsv)?;
+    let scripts = ScriptModel::from_tsv(&std::fs::read_to_string(script)?)?;
+    let converter = Converter::new(&index_tsv, Some(scripts), model)?;
     let reader = HanjiReader::from_index_tsv(&index_tsv);
-    let model = ScriptModel::from_tsv(&std::fs::read_to_string(script)?)?;
     let articles = tsbp::parse(&std::fs::read_to_string(tsbp_path)?)?;
 
-    let sentences = sentences(&articles, set, &index, &reader);
+    let sentences = sentences(&articles, set, &converter.index, &reader);
     let scored_articles = articles.iter().filter(|a| in_set(a, set)).count();
     println!(
         "{} articles  {scored_articles}, sentences {}, words {}",
@@ -45,31 +49,37 @@ pub fn run(
     for form in Form::ALL {
         let mut total = Totals::default();
         let mut oracle = Oracle::default();
-        for (id, words) in &sentences {
-            let written = written(words);
-            let input = form.input(&written);
-            let candidates = segmenter::n_best(&index, Some(&model), &input, oracle::CANDIDATES);
+        let converted = parallel(&sentences, |(_, words)| {
+            let candidates = converter.convert(&form.input(&written(words)));
+            let shown: Vec<_> = candidates
+                .iter()
+                .map(|c| score::shown_errors(words, c))
+                .collect();
             let scored = score::score_words(words, &candidates[0]);
-            let exact = scored.han_lo_exact();
-            oracle.add(
-                &written,
-                candidates.iter().map(|c| score::shown_errors(words, c)),
-            );
+            (candidates[0].text(), scored, shown)
+        });
+        for ((id, words), (output, scored, shown)) in sentences.iter().zip(converted) {
+            let written = written(words);
+            let (_, errors) = shown[0];
+            let exact = errors == 0;
+            oracle.add(&written, shown.into_iter());
             out.write(
                 form,
                 id,
                 exact,
                 &scored.sentence,
                 Texts {
-                    input: &input,
-                    output: &candidates[0].text(),
+                    input: &form.input(&written),
+                    output: &output,
                     gold: &gold_text(words),
                 },
             )?;
             total.add(scored.sentence, exact, Some(scored.script));
         }
         total.print(form);
-        oracle.print();
+        if converter.ranks_candidates() {
+            oracle.print();
+        }
     }
     out.finish()?;
     Ok(())

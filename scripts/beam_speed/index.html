@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Search speed</title>
+<pre id="log">Running; keep this tab in front.
+</pre>
+<script type="module">
+  const worker = new Worker("worker.js", { type: "module" });
+  worker.onmessage = ({ data }) => document.getElementById("log").append(`${data}\n`);
+  worker.postMessage("start");
+</script>
+</html>

@@ -24,7 +24,7 @@ reference for the TaigiKeyboard engine, which keeps its own implementation
 | 6 | Spike: stock 會意 forward pass in Rust → wasm (SIMD128), timed in desktop and phone browsers; sets the time budget, go / no-go for phases 7–10 | Done: fits on desktop, phases 7–10 go |
 | 7 | Word-level lattice: nodes are (span, hanzi, tl, script); k-best over them, candidates deduplicated by output text; oracle rate by sentence length | Done: ranking is the limit, not candidate recall |
 | 8 | Neural re-ranker training: 會意 continued on Taigi Han-Lo text, vocabulary extended with toned romanized syllables; full fine-tune vs LoRA vs a from-scratch small model | Done: full fine-tune on all collections, then on tsbp and iCorpus (`wide-tuned`), goes to phase 9 |
-| 9 | Rust inference in `segmenter` (int8), parity with PyTorch on the int8 export, fusion tuned on dev, ship gate on dev then holdout | Pending |
+| 9 | Rust inference in `segmenter` (int8), parity with PyTorch on the int8 export, fusion tuned on dev, ship gate on dev then holdout | Done: gate passed on dev and holdout; `models/hanlo.tslm` |
 | 10 | Page: model loaded with the dictionary, Web Worker, CC BY-SA attribution | Pending |
 | — | `(hanzi, tl)` word bigram (iCorpus) and character n-gram rescoring — the previous phases 5–6; phase 7 found ranking to be the limit; re-decided after the phase 9 beam, which ranks with context itself | Re-decide |
 
@@ -105,8 +105,8 @@ labelled HAN); the correct setup neutralizes the script of the input and keeps
 the written script as the label.
 
 - Data: 台文通訊BONG報 (tsbp) from taigikeyboard/taigi-corpus
-  `data/normalized/tsbp.jsonl` (2,265 articles, 2012–2026), fetched at build
-  time at a pinned commit. Use authorized (USER 2026-12-13). Split by article: 70 % train, 10 % dev, 20 %
+  `data/normalized/tsbp.jsonl` (2,265 articles, 2012–2026), fetched by
+  `make script` at a pinned commit. Use authorized (USER 2026-12-13). Split by article: 70 % train, 10 % dev, 20 %
   holdout.
 - Neutralization (`crates/train-script`): both scripts are cut by the
   converter's dictionary — a romanized stretch through `convert` (so
@@ -520,15 +520,85 @@ Changes to the plan above:
   ≤ 0.65 (BopoMola's rule), and the Kautian dev character accuracy within
   0.5 points of 4a; then one holdout run.
 
+Results (beam over the lattice with `wide-tuned` int8, `Search::default()`:
+α 1.25, width 10, score beam 9, lattice beam 8):
+
+- Text shown right on all of dev, the page's converter → with the model. Every
+  cell passes the gate with p ≈ 0:
+
+| Set | Form | Before | After | Fixes | Breaks | Breaks ÷ fixes |
+|---|---|---|---|---|---|---|
+| Kautian | written | 20.4 % | 65.2 % | 2,983 | 222 | 0.07 |
+| | toneless | 7.2 % | 45.8 % | 2,467 | 94 | 0.04 |
+| | continuous | 5.5 % | 42.1 % | 2,323 | 70 | 0.03 |
+| iCorpus | written | 25.8 % | 70.4 % | 3,110 | 161 | 0.05 |
+| | toneless | 7.7 % | 57.0 % | 3,297 | 33 | 0.01 |
+| | continuous | 6.8 % | 55.1 % | 3,221 | 27 | 0.01 |
+| tsbp | written | 47.6 % | 73.7 % | 8,453 | 815 | 0.10 |
+| | toneless | 28.9 % | 61.4 % | 10,231 | 716 | 0.07 |
+| | continuous | 28.1 % | 60.3 % | 10,143 | 698 | 0.07 |
+
+- Kautian dev Hanji characters 87.0 → 96.5 %, 75.6 → 92.5 %, 71.8 → 90.7 %.
+- Holdout, run once with the settings, model and binary frozen; every cell
+  passes with p ≈ 0:
+
+| Set | Form | Before | After | Fixes | Breaks | Breaks ÷ fixes |
+|---|---|---|---|---|---|---|
+| Kautian | written | 23.4 % | 68.2 % | 799 | 69 | 0.09 |
+| | toneless | 7.8 % | 49.6 % | 710 | 29 | 0.04 |
+| | continuous | 6.0 % | 44.1 % | 640 | 20 | 0.03 |
+| iCorpus | written | 26.3 % | 71.5 % | 5,928 | 253 | 0.04 |
+| | toneless | 8.1 % | 58.3 % | 6,383 | 78 | 0.01 |
+| | continuous | 7.2 % | 56.4 % | 6,249 | 67 | 0.01 |
+| tsbp | written | 46.8 % | 74.6 % | 17,711 | 1,359 | 0.08 |
+| | toneless | 29.0 % | 62.5 % | 21,151 | 1,375 | 0.07 |
+| | continuous | 28.1 % | 61.4 % | 20,948 | 1,356 | 0.06 |
+
+- Kautian and iCorpus are converted to Hanji alone (`<han>`); only tsbp is the
+  page's Han-Lo mode. A one-off dev run of iCorpus in Han-Lo mode, scoring the
+  Hanji of every word: 25.8 → 59.0 %, 7.7 → 46.0 %, 6.8 → 44.1 % of
+  sentences, breaks ÷ fixes ≤ 0.08. So the page gains less on news than the
+  table says (11 points fewer exact sentences), and still far more than it
+  loses.
+- The beam against re-ranking the top 64 (the baseline it had to beat), mean
+  of the nine cells on 2,000 sentences per set: 37.6 → 60.2 %, better in all
+  nine (p ≤ 1e-17).
+- Tuning, 500 then 2,000 sentences per set: α 1.25 beats 0.7, 1 and 1.5; width
+  10 beats 8 in five of the nine cells; a score beam of 9 loses nothing to 12,
+  and a lattice beam of 8 nothing to 16.
+- τ and δ were measured and not adopted: the best of each adds at most 0.1
+  points to the mean.
+- Parity: max |ΔLL| 5.4e-5 over the fixture, tolerance 1e-4. The unit is log10
+  of the whole text's likelihood, BopoMola's (`crates/tinylm/tests/state.rs`).
+- Browser (Web Worker, Apple Silicon, 320 toneless dev sentences): 222 ms at
+  the median, 572 ms at p95; up to 20 characters 215 / 339 ms, over 40
+  characters 589 / 921 ms. The longest sentences go past the 0.8 s budget;
+  accepted, so `wide-4x256-tuned` is not needed. Loading takes 277 ms. Not
+  timed on a phone.
+- Contamination: 11 / 21 / 33 of 2,000 sentences share an 8-token stretch with
+  the training text; without them no cell moves more than 0.4 points.
+
+Changes to the plan above:
+
+- The reader and forward pass stay in `crates/tinylm`; `segmenter` holds the
+  units and the search. The page's wasm does not contain them yet.
+- Weights are a file format of our own (TSLM, `train/tslm.py`): SJTL has no
+  place for the vocabulary of toned syllables.
+- No text is cut into chunks: the context starts over with the last token
+  when it is full.
+- taigi-corpus became a private repository (2026-12-18). The script counts are
+  committed (`data/script.tsv`) so that the deploy needs no private data, and
+  CI scores Kautian only.
+
 #### 10. Page
 
-- The model file (≈ 31 MB int8; LoRA merged into the weights is the same
+- The model file (≈ 35 MB int8; LoRA merged into the weights is the same
   size) is fetched in the same `Promise.all` as the dictionary; a failure
   shows the existing load error. No interim lattice-only output.
 - Inference in a Web Worker so typing stays responsive.
 - Word tokens, candidate lists and the lattice picture are rebuilt from the
   chosen candidate, not from the 1-best path.
-- Commit only shipping weight files (each retrain adds ≈ 31 MB to git
+- Commit only shipping weight files (each retrain adds ≈ 35 MB to git
   history; GitHub rejects files over 100 MB).
 - CC BY-SA attribution for 會意 and its sources beside the data notes.
 

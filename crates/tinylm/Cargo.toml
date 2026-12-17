@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Forward pass of BopoMola's 會意 character language model (SJTL int8 files), no dependencies"
+description = "Forward pass of 會意 (SJTL int8 files) and of the Han-Lo language model trained from it (TSLM), no dependencies"
 
 [dependencies]
 

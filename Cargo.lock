@@ -116,6 +116,7 @@ name = "segmenter"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "tinylm",
  "unicode-normalization",
 ]
 
@@ -194,6 +195,7 @@ dependencies = [
 name = "tinylm-wasm"
 version = "0.1.0"
 dependencies = [
+ "segmenter",
  "tinylm",
  "wasm-bindgen",
 ]

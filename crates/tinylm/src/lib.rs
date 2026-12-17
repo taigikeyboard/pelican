@@ -1,6 +1,7 @@
 //! Forward pass of the character language model 會意 (BopoMola release
-//! `sj-sr-10-31m`): a pre-LN decoder-only Transformer with learned positions
-//! and a tied embedding, read from an SJTL int8 file.
+//! `sj-sr-10-31m`) and of the Han-Lo models trained from it (`train/`): a
+//! pre-LN decoder-only Transformer with learned positions and a tied
+//! embedding, read from an SJTL or a TSLM int8 file.
 //!
 //! The file layout and the forward pass follow BopoMola's numpy reference
 //! (`tools/lib/export_sjtl.py` `read_sjtl`, `tools/lib/tinylm.py` `NumpyLM`,
@@ -9,12 +10,18 @@
 //! scale is applied to the activations (`x · diag(s) · Q`) so the inner loop
 //! only widens int8 to f32.
 //!
-//! Scoring reuses the shared context: `[BOS] + context` runs once and keeps
-//! its keys and values; every candidate continues from them, all candidates
-//! in one batch so each weight panel is read once per batch.
+//! Two ways to score. `Model::ll` takes finished candidates: `[BOS] +
+//! context` runs once and keeps its keys and values; every candidate
+//! continues from them, all candidates in one batch so each weight panel is
+//! read once per batch. `State` (`state.rs`) reads one token at a time, for a
+//! search that picks its next tokens by what the model has said so far.
+
+mod state;
 
 use std::collections::HashMap;
 use std::fmt;
+
+pub use state::State;
 
 pub const PAD: u32 = 0;
 pub const UNK: u32 = 1;
@@ -34,7 +41,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Format(m) => write!(f, "SJTL file: {m}"),
+            Error::Format(m) => write!(f, "language model file: {m}"),
             Error::TooLong { tokens, ctx } => {
                 write!(f, "{tokens} tokens do not fit the context of {ctx}")
             }
@@ -346,7 +353,7 @@ pub struct Model {
     pub vocab_size: usize,
     /// The `[SEP]` token of the boundary format (SJTL0006 flag bit 0).
     pub sep: Option<u32>,
-    ids: HashMap<char, u32>,
+    ids: HashMap<String, u32>,
     /// emb (V × d) as its transpose (d × V): the output projection; also
     /// the source of the input embedding rows.
     emb_t: Packed,
@@ -386,56 +393,126 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// The file's configuration numbers.
+struct Shape {
+    n_layer: usize,
+    n_head: usize,
+    d: usize,
+    ctx: usize,
+    v: usize,
+}
+
+impl Shape {
+    fn read(c: &mut Cursor) -> Result<Shape, Error> {
+        let mut next = || c.u32().map(|x| x as usize);
+        let shape = Shape {
+            n_layer: next()?,
+            n_head: next()?,
+            d: next()?,
+            ctx: next()?,
+            v: next()?,
+        };
+        if shape.n_head == 0
+            || shape.d == 0
+            || !shape.d.is_multiple_of(shape.n_head)
+            || shape.ctx < 2
+            || shape.v < 4
+        {
+            return Err(bad("bad configuration"));
+        }
+        Ok(shape)
+    }
+}
+
+struct Vocabulary {
+    ids: HashMap<String, u32>,
+    sep: Option<u32>,
+}
+
+/// The rest of an SJTL header. Its fusion parameters are skipped: this crate
+/// only scores.
+fn sjtl_header(c: &mut Cursor, magic: &[u8]) -> Result<(Shape, Vocabulary), Error> {
+    let version = c.u32()?;
+    if magic.get(..7) != Some(b"SJTL000") || !(1..=6).contains(&version) {
+        return Err(bad("neither TSLM0001 nor SJTL0001–0006"));
+    }
+    if magic[7] != b'0' + version as u8 {
+        return Err(bad("magic and version disagree"));
+    }
+    if c.u32()? != 1 {
+        return Err(bad("only int8 weights are supported"));
+    }
+    let shape = Shape::read(c)?;
+    // f64 chat alpha/tau, formal alpha/tau, the n-gram SHA-256.
+    c.take(32 + 32)?;
+    if version >= 2 {
+        c.take(16)?; // deltas
+    }
+    if version >= 3 {
+        c.take(96)?; // four (alpha, tau, delta) levels
+    }
+    if version >= 4 {
+        c.take(32)?; // Kneser-Ney side file hash
+    }
+    if version >= 5 {
+        c.u32()?; // left-context length
+    }
+    let mut boundary = false;
+    if version == 6 {
+        let (flags, _k) = (c.u32()?, c.u32()?);
+        if flags > 1 {
+            return Err(bad("unknown flags"));
+        }
+        boundary = flags == 1;
+    }
+    let n_chars = shape.v - 3 - boundary as usize;
+    let mut ids = HashMap::new();
+    for i in 0..n_chars {
+        let ch = char::from_u32(c.u32()?).ok_or_else(|| bad("bad code point"))?;
+        ids.insert(ch.to_string(), i as u32 + 3);
+    }
+    let sep = boundary.then_some(shape.v as u32 - 1);
+    Ok((shape, Vocabulary { ids, sep }))
+}
+
 impl Model {
-    /// Reads an int8 SJTL file, versions 1 to 6 (`read_sjtl`). The fusion
-    /// parameters of the header are skipped: this crate only scores.
+    /// Reads an int8 file: TSLM (`train/tslm.py`), or SJTL versions 1 to 6
+    /// (`read_sjtl`).
     pub fn from_bytes(b: &[u8]) -> Result<Model, Error> {
         let mut c = Cursor { b, at: 0 };
         let magic = c.take(8)?;
-        let version = c.u32()?;
-        if magic.get(..7) != Some(b"SJTL000") || !(1..=6).contains(&version) {
-            return Err(bad("not an SJTL0001–0006 file"));
-        }
-        if magic[7] != b'0' + version as u8 {
-            return Err(bad("magic and version disagree"));
-        }
-        if c.u32()? != 1 {
-            return Err(bad("only int8 weights are supported"));
-        }
-        let [n_layer, n_head, d, ctx, v] =
-            std::array::from_fn::<_, 5, _>(|_| c.u32().map(|x| x as usize));
-        let (n_layer, n_head, d, ctx, v) = (n_layer?, n_head?, d?, ctx?, v?);
-        if n_head == 0 || d % n_head != 0 || ctx < 2 || v < 4 {
-            return Err(bad("bad configuration"));
-        }
-        // f64 chat alpha/tau, formal alpha/tau, the n-gram SHA-256.
-        c.take(32 + 32)?;
-        if version >= 2 {
-            c.take(16)?; // deltas
-        }
-        if version >= 3 {
-            c.take(96)?; // four (alpha, tau, delta) levels
-        }
-        if version >= 4 {
-            c.take(32)?; // Kneser-Ney side file hash
-        }
-        if version >= 5 {
-            c.u32()?; // left-context length
-        }
-        let mut boundary = false;
-        if version == 6 {
-            let (flags, _k) = (c.u32()?, c.u32()?);
-            if flags > 1 {
-                return Err(bad("unknown flags"));
+        let (shape, vocabulary) = if magic == b"TSLM0001" {
+            let shape = Shape::read(&mut c)?;
+            let length = c.u32()? as usize;
+            let table = std::str::from_utf8(c.take(length)?).map_err(|e| bad(e.to_string()))?;
+            let ids: HashMap<String, u32> = table
+                .split('\n')
+                .enumerate()
+                .map(|(i, token)| (token.to_owned(), i as u32))
+                .collect();
+            if ids.len() != shape.v || table.split('\n').count() != shape.v {
+                return Err(bad("the token table does not match the vocabulary size"));
             }
-            boundary = flags == 1;
-        }
-        let n_chars = v - 3 - boundary as usize;
-        let mut ids = HashMap::with_capacity(n_chars);
-        for i in 0..n_chars {
-            let ch = char::from_u32(c.u32()?).ok_or_else(|| bad("bad code point"))?;
-            ids.insert(ch, i as u32 + 3);
-        }
+            let sep = ids.get("<sep>").copied();
+            (shape, Vocabulary { ids, sep })
+        } else {
+            sjtl_header(&mut c, magic)?
+        };
+        Model::read_tensors(c, shape, vocabulary)
+    }
+
+    fn read_tensors(
+        mut c: Cursor,
+        shape: Shape,
+        Vocabulary { ids, sep }: Vocabulary,
+    ) -> Result<Model, Error> {
+        let Shape {
+            n_layer,
+            n_head,
+            d,
+            ctx,
+            v,
+        } = shape;
         let mat =
             |c: &mut Cursor, rows: usize, cols: usize| -> Result<(Vec<i8>, Vec<f32>), Error> {
                 let len = rows
@@ -459,7 +536,8 @@ impl Model {
             .collect();
         let lnf_w = c.f32s(d)?;
         let lnf_b = c.f32s(d)?;
-        let mut layers = Vec::with_capacity(n_layer);
+        // Grown as layers are read: the count comes from the file unchecked.
+        let mut layers = Vec::new();
         for _ in 0..n_layer {
             let packed = |c: &mut Cursor, k: usize, n: usize| -> Result<Packed, Error> {
                 let (q, s) = mat(c, k, n)?;
@@ -480,7 +558,7 @@ impl Model {
                 fc2_b: c.f32s(d)?,
             });
         }
-        if c.at != b.len() {
+        if c.at != c.b.len() {
             return Err(bad("trailing bytes"));
         }
         Ok(Model {
@@ -489,7 +567,7 @@ impl Model {
             d,
             ctx,
             vocab_size: v,
-            sep: boundary.then_some(v as u32 - 1),
+            sep,
             ids,
             emb_t,
             pos,
@@ -502,8 +580,13 @@ impl Model {
     /// Characters to ids; characters outside the table are UNK.
     pub fn encode(&self, s: &str) -> Vec<u32> {
         s.chars()
-            .map(|c| *self.ids.get(&c).unwrap_or(&UNK))
+            .map(|c| self.token(c.encode_utf8(&mut [0; 4])).unwrap_or(UNK))
             .collect()
+    }
+
+    /// The id of one token of the vocabulary, as the file spells it.
+    pub fn token(&self, token: &str) -> Option<u32> {
+        self.ids.get(token).copied()
     }
 
     /// For each candidate, Σ log10 P(cᵢ | [BOS] + context + c<ᵢ), as
@@ -579,23 +662,11 @@ impl Model {
         for (s, seq) in seqs.iter().enumerate() {
             for (t, &id) in seq.iter().enumerate() {
                 let row = &mut x[(starts[s] + t) * d..(starts[s] + t + 1) * d];
-                let scale = self.emb_t.col_scale.as_ref().unwrap()[id as usize];
-                let pos = &self.pos[(p + t) * d..(p + t + 1) * d];
-                for (i, r) in row.iter_mut().enumerate() {
-                    *r = self.emb_t.q(i, id as usize) as f32 * scale + pos[i];
-                }
+                self.embed(id, p + t, row);
             }
         }
         let mut own: Vec<Kv> = (0..seqs.len()).map(|_| Kv::empty(self.n_layer)).collect();
-        let mut h = vec![0f32; m * d];
-        let mut qkv = vec![0f32; m * 3 * d];
-        let mut att = vec![0f32; m * d];
-        let mut tmp = vec![0f32; m * d];
-        let mut ff = vec![0f32; m * 4 * d];
-        for (li, l) in self.layers.iter().enumerate() {
-            layer_norm(&x, &mut h, &l.ln1_w, &l.ln1_b);
-            l.qkv_w.matmul(&h, m, &mut qkv);
-            add_bias(&mut qkv, &l.qkv_b);
+        let h = self.run_layers(x, |li, qkv, att| {
             for (s, &len) in lens.iter().enumerate() {
                 let rows = &qkv[starts[s] * 3 * d..(starts[s] + len) * 3 * d];
                 let (pk, pv) = (&prefix.k[li][..], &prefix.v[li][..]);
@@ -611,6 +682,45 @@ impl Model {
                     }
                 }
             }
+        });
+        let hidden = lens
+            .iter()
+            .zip(&starts)
+            .map(|(&len, &st)| h[st * d..(st + len) * d].to_vec())
+            .collect();
+        (own, hidden)
+    }
+
+    /// The input row of token `id` at `position`.
+    fn embed(&self, id: u32, position: usize, row: &mut [f32]) {
+        let d = self.d;
+        let scale = self.emb_t.col_scale.as_ref().unwrap()[id as usize];
+        let pos = &self.pos[position * d..(position + 1) * d];
+        for (i, r) in row.iter_mut().enumerate() {
+            *r = self.emb_t.q(i, id as usize) as f32 * scale + pos[i];
+        }
+    }
+
+    /// Input rows `x` (m × d) through every layer and the final LayerNorm.
+    /// `attend(layer, qkv, out)` fills each row's attention output (m × d)
+    /// from the rows' queries, keys and values (m × 3d).
+    fn run_layers(
+        &self,
+        mut x: Vec<f32>,
+        mut attend: impl FnMut(usize, &[f32], &mut [f32]),
+    ) -> Vec<f32> {
+        let d = self.d;
+        let m = x.len() / d;
+        let mut h = vec![0f32; m * d];
+        let mut qkv = vec![0f32; m * 3 * d];
+        let mut att = vec![0f32; m * d];
+        let mut tmp = vec![0f32; m * d];
+        let mut ff = vec![0f32; m * 4 * d];
+        for (li, l) in self.layers.iter().enumerate() {
+            layer_norm(&x, &mut h, &l.ln1_w, &l.ln1_b);
+            l.qkv_w.matmul(&h, m, &mut qkv);
+            add_bias(&mut qkv, &l.qkv_b);
+            attend(li, &qkv, &mut att);
             l.proj_w.matmul(&att, m, &mut tmp);
             add_bias(&mut tmp, &l.proj_b);
             x.iter_mut().zip(&tmp).for_each(|(a, b)| *a += b);
@@ -623,22 +733,15 @@ impl Model {
             x.iter_mut().zip(&tmp).for_each(|(a, b)| *a += b);
         }
         layer_norm(&x, &mut h, &self.lnf_w, &self.lnf_b);
-        let hidden = lens
-            .iter()
-            .zip(&starts)
-            .map(|(&len, &st)| h[st * d..(st + len) * d].to_vec())
-            .collect();
-        (own, hidden)
+        h
     }
 
     /// Causal attention of one sequence's new rows (`qkv`, len × 3d) over the
     /// prefix keys / values (`pk`, `pv`, rows of d) plus its own rows up to
     /// itself; writes len × d into `out`.
     fn attend(&self, qkv: &[f32], pk: &[f32], pv: &[f32], out: &mut [f32]) {
-        let (d, nh) = (self.d, self.n_head);
-        let dh = d / nh;
+        let d = self.d;
         let p = pk.len() / d;
-        let inv = 1.0 / (dh as f32).sqrt();
         // Row j of keys (offset 1) or values (offset 2) over prefix + own.
         let row = |j: usize, off: usize| -> &[f32] {
             match j.checked_sub(p) {
@@ -646,29 +749,44 @@ impl Model {
                 Some(t) => &qkv[t * 3 * d + off * d..t * 3 * d + (off + 1) * d],
             }
         };
-        let mut s = vec![0f32; self.ctx];
         for (t, qrow) in qkv.chunks_exact(3 * d).enumerate() {
-            let n = p + t + 1;
             let o = &mut out[t * d..(t + 1) * d];
-            for hd in 0..nh {
-                let q = &qrow[hd * dh..(hd + 1) * dh];
-                let mut max = f32::NEG_INFINITY;
-                for (j, sj) in s[..n].iter_mut().enumerate() {
-                    *sj = dot(q, &row(j, 1)[hd * dh..(hd + 1) * dh]) * inv;
-                    max = max.max(*sj);
-                }
-                let mut sum = 0f32;
-                s[..n].iter_mut().for_each(|v| {
-                    *v = (*v - max).exp();
-                    sum += *v
-                });
-                let oh = &mut o[hd * dh..(hd + 1) * dh];
-                oh.fill(0.0);
-                for (j, &w) in s[..n].iter().enumerate() {
-                    let v = &row(j, 2)[hd * dh..(hd + 1) * dh];
-                    let w = w / sum;
-                    oh.iter_mut().zip(v).for_each(|(a, b)| *a += w * b);
-                }
+            self.attend_row(&qrow[..d], p + t + 1, |j| row(j, 1), |j| row(j, 2), o);
+        }
+    }
+
+    /// Attention of one query row over `n` key and value rows; writes d.
+    fn attend_row<'a>(
+        &self,
+        query: &[f32],
+        n: usize,
+        key: impl Fn(usize) -> &'a [f32],
+        value: impl Fn(usize) -> &'a [f32],
+        out: &mut [f32],
+    ) {
+        let dh = self.d / self.n_head;
+        let inv = 1.0 / (dh as f32).sqrt();
+        let mut s = vec![0f32; n];
+        for hd in 0..self.n_head {
+            let head = hd * dh..(hd + 1) * dh;
+            let q = &query[head.clone()];
+            let mut max = f32::NEG_INFINITY;
+            for (j, sj) in s.iter_mut().enumerate() {
+                *sj = dot(q, &key(j)[head.clone()]) * inv;
+                max = max.max(*sj);
+            }
+            let mut sum = 0f32;
+            s.iter_mut().for_each(|v| {
+                *v = (*v - max).exp();
+                sum += *v
+            });
+            let oh = &mut out[head.clone()];
+            oh.fill(0.0);
+            for (j, &w) in s.iter().enumerate() {
+                let w = w / sum;
+                oh.iter_mut()
+                    .zip(&value(j)[head.clone()])
+                    .for_each(|(a, b)| *a += w * b);
             }
         }
     }
@@ -728,9 +846,14 @@ fn gelu(x: f32) -> f32 {
     0.5 * x * (1.0 + (0.797_884_6 * (x + 0.044715 * x * x * x)).tanh())
 }
 
-/// log10 softmax of one logits row at `id`, accumulated in f64.
+/// log10 softmax of one logits row at `id`.
 fn log_prob10(z: &[f32], id: u32) -> f64 {
+    (z[id as usize] as f64 - log_sum_exp(z)) / std::f64::consts::LN_10
+}
+
+/// ln Σ exp(z), accumulated in f64.
+fn log_sum_exp(z: &[f32]) -> f64 {
     let max = z.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b)) as f64;
     let sum: f64 = z.iter().map(|&v| (v as f64 - max).exp()).sum();
-    (z[id as usize] as f64 - max - sum.ln()) / std::f64::consts::LN_10
+    max + sum.ln()
 }

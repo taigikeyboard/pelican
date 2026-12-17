@@ -38,22 +38,31 @@ driven) and runs client-side in WebAssembly like
    romanizes its reading, smoothed toward the LKK recommended-romanization
    list for readings that text rarely shows.
 
-There is no context model yet: a reading always takes its most frequent word
-and its most frequent script. The roadmap adds context next.
+The page has no context model yet: a reading always takes its most frequent
+word and its most frequent script. `segmenter::search` adds one: a small
+language model of Han-Lo text (`models/hanlo.tslm`, 34.6 M parameters, int8)
+reads the sentence from left to right and a beam search keeps the paths of the
+lattice that word costs and model together find likeliest. The model only
+scores words the dictionary gives for what was typed. It is not on the page
+yet (roadmap phase 10).
 
-The page fetches the wasm module (≈200 KB), the gzipped index (≈1.3 MB) and
-the script counts (≈75 KB) from the same origin; there is no server-side
+The page fetches the wasm module (≈245 KB), the gzipped index (≈1.3 MB) and
+the script counts (≈63 KB) from the same origin; there is no server-side
 code.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `crates/segmenter` | The converter: romanization parsing, reading index, lattice + Viterbi, script choice |
+| `crates/segmenter` | The converter: romanization parsing, reading index, lattice + Viterbi, script choice, search with the language model |
+| `crates/tinylm` | The language model's forward pass (int8, SIMD, no dependencies) |
+| `crates/tinylm-wasm` | Bindings to time it in a browser (`make bench`, `make beam-speed`) |
+| `data/script.tsv` | Hàn-Lô lām script counts, written by `make script` |
+| `models/` | The language model's weights, under their own licence (`models/LICENSE.md`) |
 | `crates/segmenter-wasm` | wasm-bindgen bindings for the page |
 | `crates/build-index` | `dictionary.csv` → `index.tsv` |
 | `crates/train-script` | `make script`: tsbp → `script.tsv` (Hàn-Lô lām counts) and its score |
-| `crates/eval` | `make eval`: scores word choice against Kautian example sentences |
+| `crates/eval` | `make eval`: scores word and script choice on three sets; `tune` tries search settings |
 | `crates/lm-data` | `make lm-data`: tsbp, iCorpus and older Han-Lo collections as the language model's training text, and the converter's dev candidates |
 | `train/` | PyTorch training and comparison of the language model (`train/README.md`); not on the page yet |
 | `web/` | The page (HTML, CSS, TypeScript) |
@@ -85,12 +94,14 @@ cargo run -p segmenter --example convert -- build/index.tsv guabehkhitsiahpng
 ## Evaluation
 
 `make eval` scores the converter end to end on three sets
-(`crates/eval`), all downloaded at run time from pinned commits:
+(`crates/eval`), all downloaded at run time from pinned commits. iCorpus and
+tsbp come from a private repository; without access to it,
+`make eval EVAL_SETS=kautian` scores the first set alone:
 
 | Set | Input | Expected | Tests |
 |---|---|---|---|
 | Kautian | example sentences of the MOE Taiwanese dictionary (教育部臺灣台語常用詞辭典), Kautian's Tâi-lô, from [taigi_typing](https://github.com/luke871016/taigi_typing)'s `exampleSentences.js` at the commit taigikeyboard pins as `corpus/taigi-typing` | Kautian's Hanji | word choice |
-| iCorpus | news lines of `icorpus_hanji` ([taigi-corpus](https://github.com/taigikeyboard/taigi-corpus), CC BY 4.0, Han / Tâi-lô edition by 薛丞宏), typed with their word-aligned Tâi-lô — the author's readings (會 `e7` stays `e7`) | the line's Hanji; words the author kept romanized are left out | word choice |
+| iCorpus | news lines of `icorpus_hanji` (taigi-corpus, a private repository; CC BY 4.0, Han / Tâi-lô edition by 薛丞宏), typed with their word-aligned Tâi-lô — the author's readings (會 `e7` stays `e7`) | the line's Hanji; words the author kept romanized are left out | word choice |
 | tsbp | 台文通訊BONG報 Han-Lo articles cut into words as `make script` cuts them; each Hanji word typed with one of its readings, drawn by its frequency share with a fixed seed | the author's Hanji, and each word in the author's script | word and script choice |
 
 Each sentence is typed three ways — **written** (tone marks or digits as
@@ -104,11 +115,11 @@ release notes) — the ship gate of a change to the converter.
 | Metric | Meaning |
 |---|---|
 | hanji characters | Han characters right, by edit distance against the expected Hanji (punctuation and romanized words left out on both sides). A variant character (台 / 臺, 囝 / 囡) counts as an error |
-| sentences exact | Sentences with expected Hanji whose Han characters all match (tsbp also: Han-Lo — Hanji and every word's script, over all sentences) |
+| sentences exact | Sentences with expected Hanji whose Han characters all match (tsbp also: Han-Lo — the text shown is the author's, readings of romanized words included, over all sentences) |
 | script | tsbp: words written in the author's script, all / romanized by the author / Hanji with one reading; a word is right when every output word overlapping it is in that script |
 | word boundaries | Precision / recall / F1 of the positions between words, in letters of the typed text, against the set's word cut (Kautian's word items, iCorpus's spaces, tsbp's dictionary cut) |
 | sentence boundaries | Sentences with every boundary right |
-| best of N | The ceiling of a re-ranker: share of sentences with an errorless text among the converter's N cheapest, and characters right in the best of them, by sentence length in syllables. tsbp compares the shown text, a Han character or a toned syllable, so it is stricter than "sentences exact" |
+| best of N | The ceiling of a re-ranker: share of sentences with an errorless text among the converter's N cheapest, and characters right in the best of them, by sentence length in syllables. tsbp compares the shown text, a Han character or a toned syllable. Not printed for a run with the language model, which gives one answer |
 
 Kautian is split by headword (every example of one headword lands in the
 same set; `crates/eval/src/corpus.rs`): **dev** (about 80%) and **holdout**
@@ -131,7 +142,8 @@ from the same dictionary, so its boundary F1 is partly circular. iCorpus
 words spelled with an ideographic description sequence (`⿰下昏暗`) are left
 out of the Hanji score.
 
-Current dev scores (v1 dictionary unigram + 4a script counts):
+Current dev scores of the page's converter (v1 dictionary unigram + 4a script
+counts):
 
 | Set | Input | hanji characters | sentences exact | word-boundary F1 |
 |---|---|---|---|---|
@@ -142,14 +154,35 @@ Current dev scores (v1 dictionary unigram + 4a script counts):
 | | toneless | 70.1% | 7.7% | 73.6% |
 | | continuous | 66.9% | 6.8% | 71.6% |
 | tsbp (29,310 sentences) | written | 84.3% | 51.0% (Han-Lo 47.6%) | 95.2% |
-| | toneless | 69.0% | 31.5% (Han-Lo 29.9%) | 90.8% |
-| | continuous | 66.5% | 30.2% (Han-Lo 29.0%) | 88.1% |
+| | toneless | 69.0% | 31.5% (Han-Lo 28.9%) | 90.8% |
+| | continuous | 66.5% | 30.2% (Han-Lo 28.1%) | 88.1% |
 
 tsbp script, written input: all words 88.0%, romanized by the author 79.2%,
 Hanji with one reading 96.7%. iCorpus segments more coarsely than the
 dictionary (觀察員 one word there), hence its low boundary precision (62.7%,
 recall 98.1%); no dev line is shared with a Kautian sentence.
 
+With the language model (`make eval MODEL=models/hanlo.tslm
+EVAL_DIR=build/eval-model`), not on the page yet:
+
+| Set | Input | hanji characters | sentences exact | word-boundary F1 |
+|---|---|---|---|---|
+| Kautian | written | 96.5% | 65.2% | 90.8% |
+| | toneless | 92.5% | 45.8% | 90.0% |
+| | continuous | 90.7% | 42.1% | 89.2% |
+| iCorpus | written | 95.9% | 70.4% | 77.4% |
+| | toneless | 92.5% | 57.0% | 77.1% |
+| | continuous | 91.4% | 55.1% | 76.6% |
+| tsbp | written | 95.1% | 80.7% (Han-Lo 73.7%) | 97.5% |
+| | toneless | 90.7% | 68.9% (Han-Lo 61.4%) | 96.5% |
+| | continuous | 89.7% | 67.5% (Han-Lo 60.3%) | 95.8% |
+
+Kautian and iCorpus are converted to Hanji alone, so tsbp's Han-Lo numbers
+are the nearest to what the page shows. Word choice on iCorpus in
+Han-Lo mode is lower: 59.0% / 46.0% / 44.1% of sentences. Kautian's sentences and the dev
+and holdout articles were left out of the model's training; of 2,000 dev
+sentences per set, 11 / 21 / 33 (Kautian / iCorpus / tsbp) still share a
+stretch of 8 tokens with it.
 
 ### Script choice (Hàn-Lô lām)
 
@@ -171,12 +204,16 @@ Current dev score (200 articles, 132,688 words):
 | Rule | accuracy | romanized precision | romanized recall |
 |---|---|---|---|
 | all Hanji | 71.8% | — | 0.0% |
-| LKK list only | 87.5% | 80.9% | 73.0% |
+| LKK list only | 88.3% | 81.4% | 75.7% |
 | tsbp counts + LKK prior | 93.1% | 89.5% | 85.8% |
 
 ## Data and licences
 
 The code is Apache-2.0 (`LICENSE`).
+
+The language model's weights in `models/` are not: they are adapted from 會意
+SJ-SR-10-31M (BopoMola, Nanako0129) and licensed under CC BY-SA 4.0, with the
+attribution in [`models/LICENSE.md`](models/LICENSE.md).
 
 The dictionary index is built at deploy time from
 [TaigiKeyboard's merged dictionary](https://github.com/taigikeyboard/taigikeyboard/tree/main/dictionary)
@@ -187,9 +224,9 @@ and others). The build copies taigikeyboard's
 from the same commit as the data, to `DATA-LICENSE.md` on the
 deployed page.
 
-The script counts are learned at deploy time from 台文通訊BONG報
+The script counts (`data/script.tsv`) are learned from 台文通訊BONG報
 (<https://tsbp.tgb.org.tw>) as collected in
-[taigikeyboard/taigi-corpus](https://github.com/taigikeyboard/taigi-corpus)
-(`data/normalized/tsbp.jsonl`); only per-reading counts ship, not the text.
+taigikeyboard/taigi-corpus (`data/normalized/tsbp.jsonl`, a private
+repository); only per-reading counts ship, not the text.
 The articles belong to their authors and the editors, and are used here
 with authorization.

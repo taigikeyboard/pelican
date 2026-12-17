@@ -8,9 +8,10 @@ use std::error::Error;
 
 use crate::report::Rows;
 
-/// Above this share of pairs typed differently, the runs are of different
-/// data, not of one data set with a few ties reordered.
-const MAX_OTHER_INPUT_PERCENT: usize = 1;
+/// Above this share of rows without a partner, or of pairs typed
+/// differently, the runs are of different data or one is unfinished, not of
+/// one data set with a few ties reordered.
+const MAX_LEFT_OUT_PERCENT: usize = 1;
 
 pub fn run(base: &str, new: &str) -> Result<(), Box<dyn Error>> {
     let base = read(base)?;
@@ -38,13 +39,20 @@ pub fn run(base: &str, new: &str) -> Result<(), Box<dyn Error>> {
         p.breaks += usize::from(b && !n);
     }
     unpaired += new.keys().filter(|k| !base.contains_key(*k)).count();
+    if unpaired * 100 > paired * MAX_LEFT_OUT_PERCENT {
+        return Err(format!(
+            "{unpaired} rows are in one run only, {paired} in both: a run is unfinished or \
+             scored other sentences; rerun it"
+        )
+        .into());
+    }
     if unpaired > 0 {
         println!("unpaired rows  {unpaired} (left out)");
     }
     // tsbp ids and typed readings follow the index. A reordered index moves
     // a few (a toneless romanized word whose tones tie, `liang-liang`);
     // a different dictionary or corpus moves many, and the pairing is void.
-    if other_input * 100 > paired * MAX_OTHER_INPUT_PERCENT {
+    if other_input * 100 > paired * MAX_LEFT_OUT_PERCENT {
         return Err(format!(
             "{other_input} of {paired} pairs typed different input: the runs scored different \
              sentences (dictionary or corpus changed); rerun the base on the same data"

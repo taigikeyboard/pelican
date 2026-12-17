@@ -9,8 +9,10 @@ use std::error::Error;
 use corpora::{Split, icorpus};
 use segmenter::is_han;
 
+use crate::converter::Converter;
 use crate::corpus;
-use crate::oracle::{self, Oracle};
+use crate::oracle::Oracle;
+use crate::parallel::parallel;
 use crate::report::{Rows, Texts, Totals};
 use crate::score::{self, Form, GoldWord, Sentence};
 
@@ -23,8 +25,9 @@ pub fn run(
     examples: &str,
     set: Split,
     rows: &str,
+    model: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
-    let index = segmenter::Index::from_tsv(&std::fs::read_to_string(index)?)?;
+    let converter = Converter::new(&std::fs::read_to_string(index)?, None, model)?;
     let articles = icorpus::parse(&std::fs::read_to_string(icorpus_path)?)?;
     let misaligned: usize = articles.iter().map(|a| a.misaligned).sum();
     let lines = lines(&articles, set);
@@ -51,16 +54,17 @@ pub fn run(
     for form in Form::ALL {
         let mut total = Totals::default();
         let mut oracle = Oracle::default();
-        for (id, line) in &lines {
-            let tl: Vec<&str> = line.iter().map(|w| w.tl.as_str()).collect();
-            let written = tl.join(" ");
-            let input = form.input(&written);
+        let converted = parallel(&lines, |(_, line)| {
+            let candidates = converter.convert(&form.input(&written(line)));
             let gold = gold_words(line);
-            let candidates = segmenter::n_best(&index, None, &input, oracle::CANDIDATES);
-            let mut scored: Vec<_> = candidates
+            let scored: Vec<_> = candidates
                 .iter()
                 .map(|c| score::score_words(&gold, c).sentence)
                 .collect();
+            (candidates[0].text(), scored)
+        });
+        for ((id, line), (output, mut scored)) in lines.iter().zip(converted) {
+            let written = written(line);
             oracle.add(&written, scored.iter().map(Sentence::hanji));
             let sentence = scored.swap_remove(0);
             let exact = sentence.hanji_exact();
@@ -70,18 +74,26 @@ pub fn run(
                 exact,
                 &sentence,
                 Texts {
-                    input: &input,
-                    output: &candidates[0].text(),
+                    input: &form.input(&written),
+                    output: &output,
                     gold: &line_hanji(line),
                 },
             )?;
             total.add(sentence, exact, None);
         }
         total.print(form);
-        oracle.print();
+        if converter.ranks_candidates() {
+            oracle.print();
+        }
     }
     out.finish()?;
     Ok(())
+}
+
+/// The line as typed in the written form.
+pub fn written(line: &[icorpus::Word]) -> String {
+    let typed: Vec<&str> = line.iter().map(|w| w.tl.as_str()).collect();
+    typed.join(" ")
 }
 
 fn in_set(article: &icorpus::Article, set: Split) -> bool {

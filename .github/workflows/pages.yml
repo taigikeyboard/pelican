@@ -46,8 +46,9 @@ jobs:
       - name: Rust toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The other sets are in the private taigi-corpus.
       - name: Evaluate on the dev set
-        run: make eval
+        run: make eval EVAL_SETS=kautian
 
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

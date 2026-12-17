@@ -10,6 +10,7 @@ publish = false
 [workspace.dependencies]
 segmenter = { path = "crates/segmenter" }
 corpora = { path = "crates/corpora" }
+tinylm = { path = "crates/tinylm" }
 # Exact, and equal to `wasm-bindgen` in mise.toml: the CLI refuses a crate of
 # another version.
 wasm-bindgen = "=0.2.130"

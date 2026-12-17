@@ -1,0 +1,60 @@
+{
+ "sha256": "3cac836ac525b9525485a6f2f229dc0fb6fc02eea17fdc5cfe782e55cddde95f",
+ "texts": [
+  {
+   "first": "<bos>",
+   "units": "我 beh4 去 台 北 <sep>",
+   "ll": -18.046070786999202
+  },
+  {
+   "first": "<bos>",
+   "units": "我 欲 去 台 北 <sep>",
+   "ll": -22.812191869362422
+  },
+  {
+   "first": "<bos>",
+   "units": "i1 e5 朋 友 ma7 tsin1 好 <sep> li2 leh4 <sep>",
+   "ll": -48.51253543581189
+  },
+  {
+   "first": "<han>",
+   "units": "伊 的 朋 友 嘛 真 好 <sep>",
+   "ll": -27.170417110709657
+  },
+  {
+   "first": "<han>",
+   "units": "今 仔 日 天 氣 誠 好 <sep>",
+   "ll": -20.082321838652447
+  },
+  {
+   "first": "<bos>",
+   "units": "gua2 kah4 <roman> 去 看 電 影 <sep>",
+   "ll": -41.68402616361463
+  },
+  {
+   "first": "<bos>",
+   "units": "☃ 我 <sep>",
+   "ll": -17.709811470167732
+  },
+  {
+   "first": "<bos>",
+   "units": "磕 虹 躝 壕 ma6 bu7 ka3 皭 飡 厘 kun1 刻 縓 鼁 現 ann5 澋 屙 苟 㚬 策 藝 讀 tshenn7 約 矌 珦 霯 騎 ther1 蜞 𤢐 mau7 tsuan1 饊 幊 薳 咢 hiam2 捥 致 邔 uaihnn8 瞻 踰 燋 甌 叙 niri7 霯 phinn1 昪 獂 嬝 ngia6 phan3 脡 孫 khua7 曔 蠳 軘 搥",
+   "ll": -847.1771563821919
+  },
+  {
+   "first": "<bos>",
+   "units": "毣 tsiau5 燂 檳 𥻿 phok4 癲 輅 so1 脉 溓 leh4 硬 it4 趙 孊 腝 椪 髪 om7 疎 社 鉿 tserm1 tsiang1 黇 衈 pue2 峺 抾 hi1 涳 tsiam2 海 秿 pong1 棱 sin2 鉝 駽 睛 khun2 橧 tua3 錙 per3 蹎 kiuh8 撔 軥 幭 生 tsap4 tshainn2 勄 hau6 宜 枏 諛 tsirinn5 滏 鋸 tsiuh8 鎿",
+   "ll": -857.2291455058291
+  },
+  {
+   "first": "<bos>",
+   "units": "幣 肖 棘 河 giam7 半 瘳 砃 墼 醃 鬲 嵱 榰 釣 鵐 罈 醅 theeh4 埸 沜 嗻 girn2 䫲 mih4 ke3 疚 卻 砪 篱 岒 阤 埈 溲 裘 嘵 pi1 釈 鸑 極 崱 引 菤 婺 揮 捱 au5 pher7 驈 tshirinn2 咥 sereh4 enn7 旰 tainn7 腳 舙 䜶 騐 償 郲 徳 歃 傻 鎸 緬",
+   "ll": -812.5457553677
+  },
+  {
+   "first": "<bos>",
+   "units": "謹 洴 蘵 驁 邔 晊 県 死 植 廐 hin7 坻 phor3 弱 畞 繖 异 誦 枹 鼛 崤 lip4 滇 繂 毦 pauh4 ngo2 跑 俆 蜠 瞨 百 蹬 葜 僓 卍 夅 鯹 褡 焴 釜 癐 tsi7 峾 ting3 kirn1 ti8 蕡 灘 腿 幟 懊 灕 嚀 tsang2 瓿 阝 厤 phe2 鎿 沝 壈 姼 褻 癿 槱 lam7 覬 tsiunn5 喱 䖙 黎 覂 菸 眢 鉈 徊 婮 説 畭 圭 tsionn3 郳 悍 甞 檌 曅 ting2 嗶 hann7 玶 搓 墨 梴 花 歷 邸 蹝 胥 豆 玗 侁 阳 拈 滔 ennh8 燿 琡 皐 沐 𠹍 疜 tshiau3 倛 tsionn1 喨 khiam5 褍 泣 瓈 㚬 損 付 制 曅 䌙 buat4 羳 臶 蔃 撲 棚 㗊 gue7 嬸 騑 屣 tshiau3 iorh8 搝 虨 掱 tsher7 侔 僡 暲 衖 枼 弊 滮",
+   "ll": -1914.7050953588432
+  }
+ ]
+}

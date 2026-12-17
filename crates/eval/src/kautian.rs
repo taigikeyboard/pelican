@@ -6,13 +6,21 @@ use std::error::Error;
 
 use corpora::Split;
 
+use crate::converter::Converter;
 use crate::corpus;
-use crate::oracle::{self, Oracle};
+use crate::oracle::Oracle;
+use crate::parallel::parallel;
 use crate::report::{Rows, Texts, Totals};
 use crate::score::{self, Form, Sentence};
 
-pub fn run(index: &str, examples: &str, set: Split, rows: &str) -> Result<(), Box<dyn Error>> {
-    let index = segmenter::Index::from_tsv(&std::fs::read_to_string(index)?)?;
+pub fn run(
+    index: &str,
+    examples: &str,
+    set: Split,
+    rows: &str,
+    model: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
+    let converter = Converter::new(&std::fs::read_to_string(index)?, None, model)?;
     let examples = corpus::parse(&std::fs::read_to_string(examples)?)?;
     let examples = sentences(&examples, set);
 
@@ -21,13 +29,15 @@ pub fn run(index: &str, examples: &str, set: Split, rows: &str) -> Result<(), Bo
     for form in Form::ALL {
         let mut total = Totals::default();
         let mut oracle = Oracle::default();
-        for (id, example) in &examples {
-            let input = form.input(&example.tailo);
-            let candidates = segmenter::n_best(&index, None, &input, oracle::CANDIDATES);
-            let mut scored: Vec<_> = candidates
+        let converted = parallel(&examples, |(_, example)| {
+            let candidates = converter.convert(&form.input(&example.tailo));
+            let scored: Vec<_> = candidates
                 .iter()
                 .map(|c| score::score(&example.hanji, &example.tailo, c))
                 .collect();
+            (candidates[0].text(), scored)
+        });
+        for ((id, example), (output, mut scored)) in examples.iter().zip(converted) {
             oracle.add(&example.tailo, scored.iter().map(Sentence::hanji));
             let sentence = scored.swap_remove(0);
             let exact = sentence.hanji_exact();
@@ -37,15 +47,17 @@ pub fn run(index: &str, examples: &str, set: Split, rows: &str) -> Result<(), Bo
                 exact,
                 &sentence,
                 Texts {
-                    input: &input,
-                    output: &candidates[0].text(),
+                    input: &form.input(&example.tailo),
+                    output: &output,
                     gold: &example.hanji,
                 },
             )?;
             total.add(sentence, exact, None);
         }
         total.print(form);
-        oracle.print();
+        if converter.ranks_candidates() {
+            oracle.print();
+        }
     }
     out.finish()?;
     Ok(())

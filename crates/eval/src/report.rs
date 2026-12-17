@@ -8,10 +8,12 @@ use crate::score::{Form, ScriptCounts, Sentence};
 
 const TOP_SUBSTITUTIONS: usize = 15;
 
-/// One row per sentence and form: `form id exact hanji hanji_errors input
-/// output gold`. `exact` is the run's sentence measure (`compare` pairs on
-/// it); `gold` is the expected Hanji (tsbp / iCorpus: the gold words, a
-/// romanized one in its reading).
+/// One row per sentence and form: `form id text_right hanji hanji_errors
+/// input output gold`. `text_right` is the run's sentence measure (`compare`
+/// pairs on it): every Hanji right, for tsbp all the text shown. Rename it
+/// when its meaning changes, so `compare` refuses rows of the old one. `gold`
+/// is the expected Hanji (tsbp / iCorpus: the gold words, a romanized one in
+/// its reading).
 pub struct Rows(BufWriter<File>);
 
 /// The typed input, the converter's output and the expected Hanji of a row.
@@ -22,7 +24,7 @@ pub struct Texts<'a> {
 }
 
 impl Rows {
-    pub const HEADER: &str = "form\tid\texact\thanji\thanji_errors\tinput\toutput\tgold";
+    pub const HEADER: &str = "form\tid\ttext_right\thanji\thanji_errors\tinput\toutput\tgold";
 
     pub fn create(path: &str) -> io::Result<Rows> {
         let mut out = BufWriter::new(File::create(path)?);
@@ -120,7 +122,7 @@ impl Totals {
         );
         if self.script.all.1 > 0 {
             println!(
-                "sentences exact      {:.1}% Han-Lo (hanji and script)",
+                "sentences exact      {:.1}% Han-Lo (the text shown)",
                 percent(self.exact, self.sentences)
             );
             let s = &self.script;

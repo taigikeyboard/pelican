@@ -10,6 +10,8 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from tslm import int8_rows
+
 
 @dataclass
 class Config:
@@ -119,11 +121,11 @@ class LM(nn.Module):
 
 
 def quantized(tensors):
-    """Every matrix through int8 and back: one symmetric scale per row, as SJTL stores it (BopoMola `latency.quantize_int8`)."""
+    """Every matrix through int8 and back."""
     out = {}
     for name, w in tensors.items():
         if w.dim() == 2:
-            scale = w.abs().amax(1, keepdim=True).clamp_min(1e-12) / 127
-            w = (w / scale).round().clamp(-127, 127) * scale
+            q, scale = int8_rows(w)
+            w = q * scale[:, None]
         out[name] = w
     return out

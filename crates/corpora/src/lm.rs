@@ -1,83 +1,16 @@
-//! Text as the language model reads it (roadmap phase 8): one token per Han
-//! character, one per toned romanized syllable, and one each for letters no
-//! dictionary word covers and for a stretch of punctuation or digits.
-//!
-//! Training text and converter output go through this module alike, so the
-//! model is scored on the tokens it was trained on.
+//! Training text as the language model reads it (roadmap phase 8). The
+//! tokens themselves are `segmenter::units`, which the converter's output
+//! goes through too, so the model is scored on the tokens it was trained on.
 
 use std::collections::BTreeSet;
-use std::fmt;
 
-use segmenter::{
-    Conversion, Index, TokenKind, is_attached_mark, is_han, is_hyphen, is_roman_letter,
-    parse_reading, reading_key,
-};
+pub use segmenter::units::{Unit, from_conversion, line, push_boundary};
+use segmenter::units::{push_key, push_written};
+use segmenter::{Index, parse_reading, reading_key};
 
 use crate::hanji::HanjiReader;
 use crate::icorpus;
 use crate::tsbp::{self, Piece, Word};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Unit {
-    Han(char),
-    /// A toned TL syllable, as `reading_key` writes it (`tsit4`).
-    Syllable(String),
-    /// Letters no dictionary word covers.
-    Roman,
-    /// Punctuation, digits, a line end.
-    Boundary,
-    /// A character Unicode does not have, spelled as an ideographic
-    /// description sequence (`⿰下昏`).
-    Unknown,
-}
-
-impl fmt::Display for Unit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Unit::Han(c) => write!(f, "{c}"),
-            Unit::Syllable(key) => f.write_str(key),
-            Unit::Roman => f.write_str("<roman>"),
-            Unit::Boundary => f.write_str("<sep>"),
-            Unit::Unknown => f.write_str("<unk>"),
-        }
-    }
-}
-
-/// Units separated by spaces.
-pub fn line(units: &[Unit]) -> String {
-    let units: Vec<String> = units.iter().map(Unit::to_string).collect();
-    units.join(" ")
-}
-
-/// Appends a boundary unless one is there already or the text starts here.
-pub fn push_boundary(units: &mut Vec<Unit>) {
-    if !matches!(units.last(), None | Some(Unit::Boundary)) {
-        units.push(Unit::Boundary);
-    }
-}
-
-fn push_key(units: &mut Vec<Unit>, key: &str) {
-    units.extend(key.split('-').map(|s| Unit::Syllable(s.to_owned())));
-}
-
-/// Written text: its Han characters, letters as `Roman`, the rest a
-/// boundary. A hyphen is dropped, so it is no boundary, and letters on both
-/// sides of it are two `Roman` (`Coca-Cola`).
-fn push_written(units: &mut Vec<Unit>, text: &str) {
-    let mut letters = false;
-    for c in text.chars() {
-        if is_roman_letter(c) {
-            if !letters {
-                units.push(Unit::Roman);
-            }
-        } else if is_han(c) {
-            units.push(Unit::Han(c));
-        } else if !is_attached_mark(c) && !is_hyphen(c) {
-            push_boundary(units);
-        }
-        letters = is_roman_letter(c);
-    }
-}
 
 /// A tsbp article (`tsbp::Article::text`).
 pub fn from_tsbp(text: &str, index: &Index, reader: &HanjiReader) -> Vec<Unit> {
@@ -122,25 +55,6 @@ pub fn from_icorpus(line: &[icorpus::Word], syllables: &BTreeSet<String>) -> Vec
         match key {
             Some(key) => push_key(&mut units, &key),
             None => push_written(&mut units, &word.surface),
-        }
-    }
-    units
-}
-
-/// One of the converter's candidates.
-pub fn from_conversion(conversion: &Conversion) -> Vec<Unit> {
-    let mut units = Vec::new();
-    for token in &conversion.tokens {
-        match (token.kind, token.candidates.first()) {
-            (TokenKind::Space, _) if token.surface.contains('\n') => push_boundary(&mut units),
-            (TokenKind::Space, _) => {}
-            (TokenKind::Roman, _) => units.push(Unit::Roman),
-            (TokenKind::Word, Some(c)) if token.romanized => {
-                // The index holds only readings that parse.
-                let key = parse_reading(&c.tl).map(|s| reading_key(&s));
-                push_key(&mut units, &key.unwrap_or_default());
-            }
-            (TokenKind::Word | TokenKind::Other, _) => push_written(&mut units, token.text()),
         }
     }
     units
