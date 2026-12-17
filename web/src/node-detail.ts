@@ -17,18 +17,7 @@ function costParts(edge: Edge): [number, string][] {
 }
 
 /** The description of `node`, which has at least one edge. */
-export function nodeDetail(node: LatticeNode, close: () => void): HTMLElement[] {
-  const title = document.createElement("h3");
-  title.textContent = node.lines.join(" ");
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = "×";
-  button.setAttribute("aria-label", "關閉");
-  button.addEventListener("click", close);
-  const heading = document.createElement("div");
-  heading.className = "heading";
-  heading.append(title, button);
-
+export function nodeDetail(node: LatticeNode): HTMLElement[] {
   const span = document.createElement("p");
   const typed = node.edges.map((e) => e.surface).join("");
   const key = node.edges.map((e) => e.key).join(" ");
@@ -43,5 +32,5 @@ export function nodeDetail(node: LatticeNode, close: () => void): HTMLElement[] 
   };
   for (const [cost, label] of node.edges.flatMap(costParts)) addRow(cost, label);
   addRow(node.cost, "總成本（越低越好）").className = "total";
-  return [heading, span, table];
+  return [span, table];
 }

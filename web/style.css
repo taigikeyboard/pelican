@@ -196,8 +196,7 @@ button:disabled {
 /* As wide as the window less a margin: the picture outgrows the text column. */
 .lattice {
   margin-inline: calc(50% - 50vw + 1rem);
-  overflow: auto;
-  max-height: 80vh;
+  overflow-x: auto;
   border: 1px solid var(--line);
   border-radius: 6px;
 }
@@ -259,18 +258,41 @@ button:disabled {
   stroke-width: 3;
 }
 
-.node-detail:not(:empty) {
-  margin-top: 0.75rem;
-  padding: 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: 6px;
+.node-detail {
+  box-sizing: border-box;
+  width: min(30rem, 100vw - 2rem);
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  box-shadow: 0 8px 32px rgb(0 0 0 / 30%);
   font-size: 0.875rem;
+  overflow-wrap: anywhere;
 }
 
-.node-detail .heading,
-.node-detail h3 {
+.node-detail h2:focus {
+  outline: none;
+}
+
+.node-detail::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+.node-detail .heading {
+  position: sticky;
+  top: 0;
+  gap: 0.5rem;
   margin: 0;
-  font-size: 1rem;
+  padding: 0.5rem 0.5rem 0.5rem 1rem;
+  background: color-mix(in srgb, CanvasText 4%, Canvas);
+  border-bottom: 1px solid var(--line);
+}
+
+.node-detail .heading button:not(:hover) {
+  border-color: transparent;
+}
+
+.node-detail .body {
+  padding: 0.25rem 1rem 1rem;
 }
 
 .node-detail td {

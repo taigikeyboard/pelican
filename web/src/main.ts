@@ -62,7 +62,9 @@ const words = element<HTMLDivElement>("words");
 const candidates = element<HTMLParagraphElement>("candidates");
 const normalization = element<HTMLDivElement>("normalization");
 const lattice = element<HTMLDivElement>("lattice");
-const detail = element<HTMLDivElement>("node-detail");
+const detail = element<HTMLDialogElement>("node-detail");
+const detailTitle = element<HTMLHeadingElement>("node-title");
+const detailBody = element<HTMLDivElement>("node-body");
 
 async function loadGzipText(url: string): Promise<string> {
   const response = await fetch(url);
@@ -112,26 +114,30 @@ function renderWords(tokens: Token[]): void {
   );
 }
 
-function closeDetail(): void {
-  detail.replaceChildren();
-  lattice.querySelector(".selected")?.classList.remove("selected");
+function showDetail(node: LatticeNode, box: SVGGElement): void {
+  box.classList.add("selected");
+  detailTitle.textContent = node.lines.join(" ");
+  detailBody.replaceChildren(...nodeDetail(node));
+  detail.showModal();
 }
 
-function showDetail(node: LatticeNode, box: SVGGElement): void {
-  closeDetail();
-  box.classList.add("selected");
-  const close = () => {
-    closeDetail();
-    box.focus();
-  };
-  detail.replaceChildren(...nodeDetail(node, close));
-}
+detail.addEventListener("close", () => lattice.querySelector(".selected")?.classList.remove("selected"));
+// The heading and the body cover the dialog, so an event on the dialog itself
+// is on its backdrop. The press counts too: text selected from inside out ends
+// in a click on the dialog.
+let pressedBackdrop = false;
+detail.addEventListener("pointerdown", (event) => {
+  pressedBackdrop = event.target === detail;
+});
+detail.addEventListener("click", (event) => {
+  if (pressedBackdrop && event.target === detail) detail.close();
+});
 
 function renderAnalysis(text: string, edges: Edge[]): void {
   const table = normalizationTable(text, edges);
   normalization.replaceChildren(...(table ? [table] : []));
   const picture = latticePicture(text, edges, getComputedStyle(lattice).fontFamily, showDetail);
-  closeDetail();
+  detail.close();
   lattice.replaceChildren(...(picture ? [picture] : []));
 }
 

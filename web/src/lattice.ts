@@ -16,14 +16,14 @@ export interface LatticeNode {
   row: number;
 }
 
-const FONT_PX = 14;
-const LINE_HEIGHT = 18;
-const BOX_PADDING = 8;
+const FONT_PX = 15;
+const LINE_HEIGHT = 21;
+const BOX_PADDING = 12;
 /** Room on each side of a box for the curves between boxes. */
-const BOX_GAP = 14;
-const ROW_GAP = 10;
-const HEADER_HEIGHT = 36;
-const MIN_COLUMN_WIDTH = 52;
+const BOX_GAP = 22;
+const ROW_GAP = 20;
+const HEADER_HEIGHT = 56;
+const MIN_COLUMN_WIDTH = 72;
 
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -150,7 +150,7 @@ export function latticePicture(
     .map((p, i) => chars.slice(p, positions[i + 1]).join("").replace(/[\p{White_Space}\-‐‑]+$/u, ""));
   const x = columnEdges(positions, headers, shown, width);
 
-  const boxHeight = 3 * LINE_HEIGHT + BOX_PADDING;
+  const boxHeight = 3 * LINE_HEIGHT + 2 * BOX_PADDING;
   const total = HEADER_HEIGHT + rows * (boxHeight + ROW_GAP);
   const right = x.at(-1)!;
   const picture = svg("svg", {
@@ -166,7 +166,7 @@ export function latticePicture(
     if (i % 2 === 1) {
       picture.append(svg("rect", { class: "stripe", x: left, y: 0, width: end - left, height: total }));
     }
-    const label = svg("text", { class: "typed", x: (left + end) / 2, y: 22 });
+    const label = svg("text", { class: "typed", x: (left + end) / 2, y: HEADER_HEIGHT / 2, "dominant-baseline": "central" });
     label.textContent = header;
     picture.append(label);
   });
@@ -202,13 +202,14 @@ export function latticePicture(
     if (n.edges.length > 0) {
       group.classList.add("selectable");
       group.setAttribute("role", "button");
+      group.setAttribute("aria-haspopup", "dialog");
       group.setAttribute("tabindex", selectable.length === 0 ? "0" : "-1");
       selectable.push(group);
       group.addEventListener("click", () => select(n, group));
       group.addEventListener("keydown", (event) => {
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
-        select(n, group);
+        if (!event.repeat) select(n, group);
       });
     }
     picture.append(group);
