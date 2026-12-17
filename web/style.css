@@ -13,7 +13,7 @@
 }
 
 :root {
-  color-scheme: light;
+  color-scheme: only light;
   --accent: #2f6f4f;
   /* The chosen path of the lattice. */
   --path: #2563eb;
@@ -202,6 +202,12 @@ button:disabled {
   border-radius: 6px;
 }
 
+/* Out of the tab order too, while there is nothing to show. */
+.normalization:empty,
+.lattice:empty {
+  display: none;
+}
+
 .lattice svg {
   display: block;
   margin: 0 auto;
@@ -319,7 +325,8 @@ footer a:hover {
   height: 15px;
 }
 
-/* touch screens: icon links grow to the 44pt minimum touch target (Apple HIG) */@media (pointer: coarse) {
+/* touch screens: icon links grow to the 44pt minimum touch target (Apple HIG) */
+@media (pointer: coarse) {
   .social-links a {
     width: 44px;
     height: 44px;

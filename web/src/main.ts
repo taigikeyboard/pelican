@@ -60,7 +60,6 @@ const copy = element<HTMLButtonElement>("copy");
 const copyStatus = element<HTMLSpanElement>("copy-status");
 const words = element<HTMLDivElement>("words");
 const candidates = element<HTMLParagraphElement>("candidates");
-const internals = element<HTMLDetailsElement>("internals");
 const normalization = element<HTMLDivElement>("normalization");
 const lattice = element<HTMLDivElement>("lattice");
 const detail = element<HTMLDivElement>("node-detail");
@@ -128,7 +127,7 @@ function showDetail(node: LatticeNode, box: SVGGElement): void {
   detail.replaceChildren(...nodeDetail(node, close));
 }
 
-function renderInternals(text: string, edges: Edge[]): void {
+function renderAnalysis(text: string, edges: Edge[]): void {
   const table = normalizationTable(text, edges);
   normalization.replaceChildren(...(table ? [table] : []));
   const picture = latticePicture(text, edges, getComputedStyle(lattice).fontFamily, showDetail);
@@ -170,11 +169,7 @@ function render(converter: Converter): void {
   copy.disabled = output.text === "";
   copy.onclick = () => copyText(output.text);
   renderWords(output.tokens);
-  const text = input.value;
-  if (internals.open) renderInternals(text, output.edges);
-  internals.ontoggle = () => {
-    if (internals.open) renderInternals(text, output.edges);
-  };
+  renderAnalysis(input.value, output.edges);
 }
 
 async function main(): Promise<void> {
