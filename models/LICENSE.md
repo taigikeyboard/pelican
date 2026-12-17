@@ -30,7 +30,7 @@ Its release notes name the text it was trained on:
 
 ## Changes
 
-By the taigi-segmenter project, 2026-12-17 (`train/`, docs/roadmap.md § 8):
+By the pelican project (formerly taigi-segmenter), 2026-12-17 (`train/`, docs/roadmap.md § 8):
 
 - 7,918 tokens added to the vocabulary: toned Tâi-lô syllables, Taiwanese
   Hanji the base model lacks, and markers for romanized words and for the

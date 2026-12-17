@@ -5,7 +5,7 @@ and written in Hàn-Lô lām — each word in Hanji or in romanization, the way
 published Han-Lo text writes it — entirely in the browser. Input is Tâi-lô or
 Pe̍h-ōe-jī, with tone marks, tone digits or no tones, with or without spaces.
 
-**Page**: <https://taigikeyboard.tw/taigi-segmenter/>
+**Page**: <https://taigikeyboard.tw/pelican/>
 
 ```
 guabehkhitsiahpng                     →  我beh去食飯
