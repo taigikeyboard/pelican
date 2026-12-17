@@ -16,12 +16,22 @@ function costParts(edge: Edge): [number, string][] {
   return parts.sort((a, b) => b[0] - a[0]);
 }
 
+function spanLine(node: LatticeNode): string {
+  const typed = node.edges.map((e) => e.surface).join("");
+  const key = node.edges.map((e) => e.key).join(" ");
+  return `begin: ${node.edges[0]!.start} end: ${node.edges.at(-1)!.end} · 輸入 ${typed} · 正規化 ${key}`;
+}
+
+/** The description of `node`, which has at least one edge, as plain text. */
+export function nodeSummary(node: LatticeNode): string {
+  const costs = node.edges.flatMap(costParts).map(([cost, label]) => `${cost.toFixed(2)}  ${label}`);
+  return [spanLine(node), ...costs].join("\n");
+}
+
 /** The description of `node`, which has at least one edge. */
 export function nodeDetail(node: LatticeNode): HTMLElement[] {
   const span = document.createElement("p");
-  const typed = node.edges.map((e) => e.surface).join("");
-  const key = node.edges.map((e) => e.key).join(" ");
-  span.textContent = `begin: ${node.edges[0]!.start} end: ${node.edges.at(-1)!.end} · 輸入 ${typed} · 正規化 ${key}`;
+  span.textContent = spanLine(node);
 
   const table = document.createElement("table");
   const addRow = (cost: number, label: string) => {

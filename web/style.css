@@ -17,6 +17,10 @@
   --accent: #2f6f4f;
   /* The chosen path of the lattice. */
   --path: #2563eb;
+  /* What the pointer is on in the lattice. */
+  --lit: #e37400;
+  --lit-text: #8c4500;
+  --lit-background: #fef7e0;
   --before: #a3261e;
   --before-background: #fdecea;
   --after: #1d4ed8;
@@ -231,6 +235,42 @@ button:disabled {
   stroke-width: 2;
 }
 
+.lattice .link-target {
+  fill: none;
+  stroke-width: 10;
+  pointer-events: stroke;
+}
+
+.lattice svg.has-joined .link:not(.joined) {
+  opacity: 0.3;
+}
+
+.lattice .link.joined {
+  stroke: CanvasText;
+  stroke-width: 2;
+}
+
+.lattice .link.lit {
+  stroke: var(--lit);
+  stroke-width: 3;
+}
+
+.lattice .head {
+  cursor: pointer;
+}
+
+.lattice .head rect {
+  fill: transparent;
+}
+
+.lattice .head.lit rect {
+  fill: var(--lit-background);
+}
+
+.lattice .head.lit text {
+  fill: var(--lit-text);
+}
+
 /* Opaque, so the curves behind a box do not cross its text. */
 .lattice .node rect {
   fill: color-mix(in srgb, CanvasText 8%, Canvas);
@@ -247,15 +287,25 @@ button:disabled {
   cursor: pointer;
 }
 
-.lattice .selectable:focus {
+/* The box itself shows the focus, also while the pointer lights up another. */
+.lattice svg :focus {
   outline: none;
 }
 
-.lattice .selectable:hover rect,
-.lattice .selectable:focus-visible rect,
+.lattice .head:focus-visible rect,
+.lattice .node:focus-visible rect,
+.lattice .node.lit rect,
 .lattice .node.selected rect {
-  stroke: var(--accent);
-  stroke-width: 3;
+  stroke: var(--lit);
+  stroke-width: 2.5;
+}
+
+.lattice .node.lit:not(.best) rect {
+  fill: var(--lit-background);
+}
+
+.lattice .node.lit:not(.best) text {
+  fill: var(--lit-text);
 }
 
 .node-detail {

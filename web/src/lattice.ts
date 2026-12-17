@@ -2,7 +2,9 @@
 // the columns it reads, the chosen path marked. Layout after the
 // lattice of Mecari's demo page (https://google.github.io/mecari/).
 
+import { highlightParts, type Highlight } from "./highlight.js";
 import type { Edge } from "./main.js";
+import { nodeSummary } from "./node-detail.js";
 
 /** A box: positions count characters of the text, separators skipped. */
 export interface LatticeNode {
@@ -126,9 +128,25 @@ function columnEdges(
   return edges;
 }
 
+/** Makes `elements` one tab stop, the arrow keys moving between them. */
+function moveByArrowKeys(container: SVGGElement, elements: SVGGElement[]): void {
+  elements.forEach((element, i) => element.setAttribute("tabindex", i === 0 ? "0" : "-1"));
+  container.addEventListener("focusin", (event) => {
+    for (const element of elements) element.setAttribute("tabindex", element === event.target ? "0" : "-1");
+  });
+  container.addEventListener("keydown", (event) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+    const next = step && elements[elements.indexOf(event.target as SVGGElement) + step];
+    if (!next) return;
+    event.preventDefault();
+    next.focus();
+  });
+}
+
 /** The lattice of `text` as a picture, as wide as it needs to be. A click,
- *  Enter or Space on a box that has a cost calls `select`; the arrow keys
- *  move between those boxes, which are one tab stop. */
+ *  Enter or Space on a box that has a cost calls `select`. Pointing at a
+ *  column's head, a box or a curve lights up what belongs to it; a click on a
+ *  head keeps its words lit, by the focus. */
 export function latticePicture(
   text: string,
   edges: Edge[],
@@ -161,15 +179,26 @@ export function latticePicture(
     "text-anchor": "middle",
   });
 
-  headers.forEach((header, i) => {
+  const parts = new Map<Element, () => Highlight>();
+  const boxes = new Map<LatticeNode, SVGGElement>();
+  const boxesOver = (start: number, end: number) =>
+    [...boxes].filter(([n]) => n.start < end && start < n.end).map(([, box]) => box);
+  const headGroup = svg("g", {});
+  const heads = headers.map((header, i) => {
     const [left, end] = [x[i]!, x[i + 1]!];
     if (i % 2 === 1) {
       picture.append(svg("rect", { class: "stripe", x: left, y: 0, width: end - left, height: total }));
     }
     const label = svg("text", { class: "typed", x: (left + end) / 2, y: HEADER_HEIGHT / 2, "dominant-baseline": "central" });
     label.textContent = header;
-    picture.append(label);
+    const head = svg("g", { class: "head", role: "img", "aria-label": header });
+    head.append(svg("rect", { x: left + 1, y: 2, width: end - left - 2, height: HEADER_HEIGHT - 6, rx: 4 }), label);
+    headGroup.append(head);
+    parts.set(head, () => ({ lit: [head, ...boxesOver(positions[i]!, positions[i + 1]!)], joined: [] }));
+    return head;
   });
+  picture.append(headGroup);
+  const headsOver = (n: LatticeNode) => heads.slice(positions.indexOf(n.start), positions.indexOf(n.end));
 
   const left = (n: LatticeNode) => x[positions.indexOf(n.start)]! + BOX_GAP;
   const end = (n: LatticeNode) => x[positions.indexOf(n.end)]! - BOX_GAP;
@@ -179,12 +208,26 @@ export function latticePicture(
   const links = shown.flatMap((a) => shown.filter((b) => b.start === a.end).map((b) => ({ a, b, best: a.best && b.best })));
   // The chosen path last, over the others.
   links.sort((p, q) => Number(p.best) - Number(q.best));
+  // A curve is too thin to point at: a wide, unseen one over it takes the pointer.
+  const targets = svg("g", {});
+  const curves = new Map<LatticeNode, Element[]>(shown.map((n) => [n, []]));
   for (const { a, b, best } of links) {
     const bend = (end(a) + left(b)) / 2;
     const d = `M${end(a)} ${middle(a)}C${bend} ${middle(a)} ${bend} ${middle(b)} ${left(b)} ${middle(b)}`;
-    picture.append(svg("path", { class: best ? "link best" : "link", d }));
+    const curve = svg("path", { class: best ? "link best" : "link", d });
+    picture.append(curve);
+    curves.get(a)!.push(curve);
+    curves.get(b)!.push(curve);
+    const target = svg("path", { class: "link-target", d });
+    targets.append(target);
+    parts.set(target, () => ({
+      lit: [curve, boxes.get(a)!, boxes.get(b)!, ...headsOver(a), ...headsOver(b)],
+      joined: [],
+    }));
   }
+  picture.append(targets);
 
+  const boxGroup = svg("g", {});
   const selectable: SVGGElement[] = [];
   for (const n of shown.sort((a, b) => a.start - b.start || a.row - b.row)) {
     const group = svg("g", { class: n.best ? "node best" : "node" });
@@ -203,7 +246,11 @@ export function latticePicture(
       group.classList.add("selectable");
       group.setAttribute("role", "button");
       group.setAttribute("aria-haspopup", "dialog");
-      group.setAttribute("tabindex", selectable.length === 0 ? "0" : "-1");
+      // The title, which shows when the pointer rests, would name the box too.
+      group.setAttribute("aria-label", n.lines.join(" "));
+      const title = svg("title", {});
+      title.textContent = nodeSummary(n);
+      group.prepend(title);
       selectable.push(group);
       group.addEventListener("click", () => select(n, group));
       group.addEventListener("keydown", (event) => {
@@ -212,17 +259,13 @@ export function latticePicture(
         if (!event.repeat) select(n, group);
       });
     }
-    picture.append(group);
+    boxGroup.append(group);
+    boxes.set(n, group);
+    parts.set(group, () => ({ lit: [group, ...headsOver(n)], joined: curves.get(n)! }));
   }
-  picture.addEventListener("focusin", (event) => {
-    for (const group of selectable) group.setAttribute("tabindex", group === event.target ? "0" : "-1");
-  });
-  picture.addEventListener("keydown", (event) => {
-    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
-    const next = step && selectable[selectable.indexOf(event.target as SVGGElement) + step];
-    if (!next) return;
-    event.preventDefault();
-    next.focus();
-  });
+  picture.append(boxGroup);
+  moveByArrowKeys(headGroup, heads);
+  moveByArrowKeys(boxGroup, selectable);
+  highlightParts(picture, parts);
   return picture;
 }

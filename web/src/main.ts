@@ -5,6 +5,7 @@ import { latticePicture, type LatticeNode } from "./lattice.js";
 import { nodeDetail } from "./node-detail.js";
 import { normalizationTable } from "./normalization.js";
 import init, { Converter } from "./pkg/segmenter_wasm.js";
+import { endsFullWidth, fullWidthEllipses, fullWidthPunctuation } from "./punctuation.js";
 
 type TokenKind = "word" | "roman" | "space" | "other";
 
@@ -84,12 +85,30 @@ function showCandidates(token: Token): void {
   candidates.textContent = `${token.surface}: ${shown}${more > 0 ? ` (+${more})` : ""}`;
 }
 
+/** `tokens` with neighbouring punctuation marks, a token each, as one. */
+function joinPunctuation(tokens: Token[]): Token[] {
+  const joined: Token[] = [];
+  for (const token of tokens) {
+    const last = joined.at(-1);
+    if (token.kind === "other" && last?.kind === "other") {
+      joined[joined.length - 1] = { ...last, surface: last.surface + token.surface };
+    } else {
+      joined.push(token);
+    }
+  }
+  return joined;
+}
+
 function renderWords(tokens: Token[]): void {
   candidates.textContent = "";
   words.replaceChildren(
-    ...tokens.map((token) => {
-      if (token.kind === "space" || token.kind === "other") {
-        return document.createTextNode(token.surface);
+    ...tokens.map((token, i) => {
+      if (token.kind === "space") {
+        const spaced = endsFullWidth(tokens[i - 1]?.surface ?? "");
+        return document.createTextNode(spaced ? token.surface.replace(/[ \t]/g, "") : token.surface);
+      }
+      if (token.kind === "other") {
+        return document.createTextNode(fullWidthEllipses(token.surface));
       }
       if (token.kind === "roman") {
         // No word reads so: kept as typed.
@@ -169,12 +188,13 @@ function resetCopy(): void {
 }
 
 function render(converter: Converter): void {
-  const output = JSON.parse(converter.convert(input.value)) as Output;
-  converted = output.text;
+  const output = JSON.parse(converter.convert(fullWidthPunctuation(input.value))) as Output;
+  const text = fullWidthEllipses(output.text);
+  converted = text;
   resetCopy();
-  copy.disabled = output.text === "";
-  copy.onclick = () => copyText(output.text);
-  renderWords(output.tokens);
+  copy.disabled = text === "";
+  copy.onclick = () => copyText(text);
+  renderWords(joinPunctuation(output.tokens));
   renderAnalysis(input.value, output.edges);
 }
 
