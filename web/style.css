@@ -38,13 +38,13 @@ body {
 }
 
 h1 {
-  margin-bottom: 0;
+  margin-bottom: 0.25rem;
 }
 
 .tagline {
-  margin: 0 0 0.75rem;
-  font-size: 1.125rem;
   color: var(--muted);
+  font-weight: normal;
+  white-space: nowrap;
 }
 
 h2 {
@@ -92,6 +92,7 @@ section:has(> .words[aria-busy="true"]) h2::after {
   content: " 轉換中…";
   color: var(--muted);
   font-weight: normal;
+  white-space: nowrap;
   animation: appear 0.2s 0.4s backwards;
 }
 
