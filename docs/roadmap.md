@@ -526,7 +526,7 @@ Changes to the plan above:
   size) is fetched in the same `Promise.all` as the dictionary; a failure
   shows the existing load error. No interim lattice-only output.
 - Inference in a Web Worker so typing stays responsive.
-- Word tokens, candidate lists and the lattice table are rebuilt from the
+- Word tokens, candidate lists and the lattice picture are rebuilt from the
   chosen candidate, not from the 1-best path.
 - Commit only shipping weight files (each retrain adds ≈ 31 MB to git
   history; GitHub rejects files over 100 MB).

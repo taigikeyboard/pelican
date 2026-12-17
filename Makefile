@@ -1,5 +1,5 @@
 # Build the static page into dist/:
-#   dist/index.html, style.css, main.js  — the page
+#   dist/index.html, style.css, main.js, lattice.js, normalization.js, node-detail.js  — the page
 #   dist/pkg/                            — wasm-bindgen output
 #   dist/index.tsv.gz                    — dictionary index
 #   dist/script.tsv.gz                   — Hàn-Lô lām script counts (tsbp)

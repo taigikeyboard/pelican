@@ -15,10 +15,26 @@
 :root {
   color-scheme: light dark;
   --accent: #2f6f4f;
+  /* The chosen path of the lattice. */
+  --path: #2563eb;
+  --before: #a3261e;
+  --before-background: #fdecea;
+  --after: #1d4ed8;
+  --after-background: #e8f0fe;
   --muted: color-mix(in srgb, currentColor 60%, transparent);
   --line: color-mix(in srgb, currentColor 18%, transparent);
   font-family: "GenYoMin2 TW", system-ui, "Noto Sans TC", sans-serif;
   line-height: 1.5;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --path: #7aa7ff;
+    --before: #ff9b92;
+    --before-background: #3d1f1c;
+    --after: #a9c5ff;
+    --after-background: #1c2a47;
+  }
 }
 
 body {
@@ -94,9 +110,40 @@ ruby.token:focus-visible {
   min-height: 1.5em;
 }
 
-.hanji {
-  font-size: 1.5rem;
-  min-height: 1.5em;
+.heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 1.5rem 0 0.5rem;
+}
+
+.heading h2 {
+  margin: 0;
+}
+
+button {
+  font: inherit;
+  font-size: 0.875rem;
+  padding: 0.25rem 0.75rem;
+  color: inherit;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+button:hover:enabled {
+  border-color: var(--accent);
+}
+
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button:disabled {
+  color: var(--muted);
+  cursor: default;
 }
 
 .note {
@@ -104,21 +151,128 @@ ruby.token:focus-visible {
   font-size: 0.875rem;
 }
 
-table {
+.note a {
+  color: inherit;
+}
+
+.normalization {
+  overflow-x: auto;
+}
+
+.normalization table {
   border-collapse: collapse;
+}
+
+.normalization th,
+.normalization td {
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--line);
+  text-align: center;
+  white-space: pre;
+}
+
+.normalization th {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.normalization .before {
+  color: var(--before);
+  background: var(--before-background);
+}
+
+.normalization .after {
+  color: var(--after);
+  background: var(--after-background);
+  font-weight: 600;
+}
+
+.lattice {
+  overflow: auto;
+  max-height: 80vh;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.lattice svg {
+  display: block;
+  fill: currentColor;
+}
+
+.lattice .stripe {
+  fill: color-mix(in srgb, currentColor 4%, transparent);
+}
+
+.lattice .typed {
+  font-weight: 600;
+}
+
+.lattice .link {
+  fill: none;
+  stroke: var(--line);
+}
+
+.lattice .link.best {
+  stroke: var(--path);
+  stroke-width: 2;
+}
+
+/* Opaque, so the curves behind a box do not cross its text. */
+.lattice .node rect {
+  fill: color-mix(in srgb, CanvasText 8%, Canvas);
+  stroke: color-mix(in srgb, CanvasText 40%, Canvas);
+}
+
+.lattice .node.best rect {
+  fill: color-mix(in srgb, var(--path) 15%, Canvas);
+  stroke: var(--path);
+  stroke-width: 2;
+}
+
+.lattice .selectable {
+  cursor: pointer;
+}
+
+.lattice .selectable:focus {
+  outline: none;
+}
+
+.lattice .selectable:hover rect,
+.lattice .selectable:focus-visible rect,
+.lattice .node.selected rect {
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+
+.node-detail:not(:empty) {
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
   font-size: 0.875rem;
 }
 
-th,
-td {
-  text-align: left;
-  padding: 0.2rem 0.75rem 0.2rem 0;
-  border-bottom: 1px solid var(--line);
+.node-detail .heading,
+.node-detail h3 {
+  margin: 0;
+  font-size: 1rem;
 }
 
-tr.best {
-  font-weight: 700;
-  color: var(--accent);
+.node-detail td {
+  padding: 0.15rem 1rem 0.15rem 0;
+}
+
+.node-detail td:first-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.node-detail .total {
+  font-weight: 600;
+}
+
+.lattice .node.best text {
+  font-weight: 600;
 }
 
 footer {
@@ -160,6 +314,11 @@ footer a:hover {
   .social-links a {
     width: 44px;
     height: 44px;
+  }
+
+  button {
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 

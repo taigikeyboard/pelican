@@ -95,9 +95,18 @@ pub struct Edge {
     pub start: usize,
     pub end: usize,
     pub surface: String,
+    /// `surface` as a normalized reading (`reading_key`): the toneless key
+    /// looked up, with the tones compared. `surface` itself for a single
+    /// letter or digit kept as typed.
+    pub key: String,
     /// The cheapest word for the span; `None` for a romanized edge.
     pub word: Option<Candidate>,
+    /// The index's frequency of `word`; `None` for a romanized edge.
+    pub frequency: Option<u64>,
     pub cost: f64,
+    /// The part of `cost` for syllables typed with another tone than
+    /// `word` has. The rest is the word's rarity.
+    pub tone_cost: f64,
     /// Whether the edge is on the best path.
     pub best: bool,
 }
@@ -500,13 +509,8 @@ fn lattice(
                 let mut scored: Vec<(f64, &Entry)> = entries
                     .iter()
                     .map(|e| {
-                        let mismatches = tones
-                            .iter()
-                            .zip(&e.tones)
-                            .filter(|(typed, tone)| typed.is_some_and(|t| t != **tone))
-                            .count();
                         let cost = word_base_cost - ((e.frequency + 1) as f64).ln()
-                            + mismatches as f64 * TONE_MISMATCH_COST;
+                            + tone_cost(&tones, &e.tones);
                         (cost, e)
                     })
                     .collect();
@@ -520,8 +524,27 @@ fn lattice(
                     })
                     .collect();
                 let word = Some(words[0].clone());
+                let typed: Vec<Syllable> = key
+                    .split('-')
+                    .zip(&tones)
+                    .map(|(base, &tone)| Syllable {
+                        base: base.to_owned(),
+                        tone,
+                    })
+                    .collect();
                 edges.push(LatticeEdge {
-                    edge: edge(run, run_start, start, end, word, scored[0].0),
+                    edge: Edge {
+                        frequency: Some(scored[0].1.frequency),
+                        tone_cost: tone_cost(&tones, &scored[0].1.tones),
+                        ..edge(
+                            run,
+                            run_start,
+                            start..end,
+                            reading_key(&typed),
+                            word,
+                            scored[0].0,
+                        )
+                    },
                     words,
                     choices: choices(scripts, &scored),
                 });
@@ -547,8 +570,8 @@ fn lattice(
             edges.push(LatticeEdge::as_typed(edge(
                 run,
                 run_start,
-                start,
-                span.end,
+                start..span.end,
+                reading_key(std::slice::from_ref(&span.syllable)),
                 None,
                 ROMAN_SYLLABLE_COST,
             )));
@@ -558,14 +581,24 @@ fn lattice(
             edges.push(LatticeEdge::as_typed(edge(
                 run,
                 run_start,
-                start,
-                end,
+                start..end,
+                run[start..end].iter().collect(),
                 None,
                 ROMAN_CHAR_COST,
             )));
         }
     }
     edges
+}
+
+/// The cost of every syllable typed with another tone than the word's.
+fn tone_cost(typed: &[Option<u8>], word: &[u8]) -> f64 {
+    let mismatches = typed
+        .iter()
+        .zip(word)
+        .filter(|(typed, tone)| typed.is_some_and(|t| t != **tone))
+        .count();
+    mismatches as f64 * TONE_MISMATCH_COST
 }
 
 /// Every way to write a span's words, cheapest first. The likelier script of
@@ -601,17 +634,20 @@ fn choices(scripts: Option<&ScriptModel>, scored: &[(f64, &Entry)]) -> Vec<Choic
 fn edge(
     run: &[char],
     run_start: usize,
-    start: usize,
-    end: usize,
+    span: std::ops::Range<usize>,
+    key: String,
     word: Option<Candidate>,
     cost: f64,
 ) -> Edge {
     Edge {
-        start: run_start + start,
-        end: run_start + end,
-        surface: run[start..end].iter().collect(),
+        start: run_start + span.start,
+        end: run_start + span.end,
+        surface: run[span].iter().collect(),
+        key,
         word,
+        frequency: None,
         cost,
+        tone_cost: 0.0,
         best: false,
     }
 }
@@ -699,6 +735,35 @@ mod tests {
     fn toneless_and_spaceless_input_reads_the_same() {
         assert_eq!(hanzi("gua beh khi tsiah png"), "我欲去食飯");
         assert_eq!(hanzi("guabehkhitsiahpng"), "我欲去食飯");
+    }
+
+    #[test]
+    fn edges_tell_the_normalized_reading() {
+        let keys = |text| -> Vec<String> {
+            let mut best: Vec<Edge> = convert(&index(), None, text).edges;
+            best.retain(|e| e.best);
+            best.sort_by_key(|e| e.start);
+            best.into_iter().map(|e| e.key).collect()
+        };
+        // No tones typed: none compared.
+        assert_eq!(keys("Goa khi"), ["gua", "khi"]);
+        // Tones typed somewhere: an unmarked syllable is tone 1 or 4.
+        assert_eq!(keys("Goá khi"), ["gua2", "khi1"]);
+    }
+
+    #[test]
+    fn edges_tell_what_they_cost() {
+        let edge = |text| {
+            convert(&index(), None, text)
+                .edges
+                .into_iter()
+                .find(|e| e.word.is_some())
+        };
+        let right = edge("beh4").unwrap();
+        let wrong = edge("beh8").unwrap();
+        assert_eq!((right.frequency, right.tone_cost), (Some(200_000), 0.0));
+        assert_eq!(wrong.tone_cost, TONE_MISMATCH_COST);
+        assert!((wrong.cost - right.cost - wrong.tone_cost).abs() < 1e-9);
     }
 
     #[test]

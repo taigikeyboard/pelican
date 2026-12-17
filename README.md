@@ -121,7 +121,8 @@ set.
 The score measures agreement with Kautian's Hanji choices, which the
 dictionary's frequencies do not always follow (`的` / `个`, `不` / `毋`). The
 sentences are CC BY-ND 3.0 TW and are used here for evaluation only: nothing
-learned from them is in the deployed page.
+learned from them is in the deployed page. Two of them, quoted unchanged with
+their source, are the text the page opens with.
 
 The sets do not compare on "sentences exact": tsbp sentences are clauses cut
 at every break (4.5 words on average, Kautian 10.3), and tsbp's word cut comes
