@@ -1,4 +1,6 @@
-# 台語羅馬字斷詞、漢羅合用轉換器 (Taigi Segmenter)
+# Pelican — 台語羅馬字轉漢羅
+
+Taigi Han-Lo converter: romanized Taiwanese in, Hàn-Lô lām out.
 
 Type Taiwanese (Taigi) in romanization and get it split into words
 and written in Hàn-Lô lām — each word in Hanji or in romanization, the way
