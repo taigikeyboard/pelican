@@ -610,6 +610,8 @@ Results:
 - Desktop Chromium, Apple Silicon: a sentence of 36 letters shows 0.24 s after
   the last key, 0.12 s of it the typing delay; the page's own thread never
   waits over 12 ms while a sentence is typed. Not timed on a phone.
+- The live site sends the model compressed, 27.7 MB; loading shows megabytes,
+  since the full length is not announced.
 - The converter is never interrupted: what is typed meanwhile waits for the
   answer under way, and only the newest text is converted next. The whole text
   is read again on every edit, so 1,000 letters take 4.8 s each time.

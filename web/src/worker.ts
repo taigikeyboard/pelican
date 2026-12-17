@@ -5,8 +5,9 @@
 import init, { Converter } from "./pkg/segmenter_wasm.js";
 
 export type Reply =
-  /** Bytes of the language model so far; `total` is null when not announced. */
-  | { kind: "loading"; loaded: number; total: number | null }
+  /** Bytes of the language model so far. Of how many is not known: the site
+   *  sends it compressed, and announces only the compressed length. */
+  | { kind: "loading"; loaded: number }
   | { kind: "ready" }
   /** The `Output` of one posted text, as JSON. */
   | { kind: "converted"; output: string }
@@ -34,15 +35,12 @@ async function loadGzipText(url: string): Promise<string> {
 }
 
 async function loadModel(): Promise<Uint8Array> {
-  const { body, headers } = await load(MODEL_URL);
-  // The length of a compressed response is not that of its content.
-  const length = headers.get("Content-Encoding") ? null : headers.get("Content-Length");
-  const total = length === null ? null : Number(length);
+  const { body } = await load(MODEL_URL);
   let loaded = 0;
   const counter = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       loaded += chunk.length;
-      reply({ kind: "loading", loaded, total });
+      reply({ kind: "loading", loaded });
       controller.enqueue(chunk);
     },
   });
