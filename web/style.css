@@ -146,13 +146,29 @@ button:disabled {
   cursor: default;
 }
 
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.5rem;
+}
+
+.icon svg {
+  display: none;
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+/* The one icon of the button's state. */
+.icon[data-state="ready"] .ready,
+.icon[data-state="copied"] .copied,
+.icon[data-state="failed"] .failed {
+  display: block;
+}
+
 .note {
   color: var(--muted);
   font-size: 0.875rem;
-}
-
-.note a {
-  color: inherit;
 }
 
 .normalization {
@@ -187,7 +203,9 @@ button:disabled {
   font-weight: 600;
 }
 
+/* As wide as the window less a margin: the picture outgrows the text column. */
 .lattice {
+  margin-inline: calc(50% - 50vw + 1rem);
   overflow: auto;
   max-height: 80vh;
   border: 1px solid var(--line);
@@ -196,6 +214,7 @@ button:disabled {
 
 .lattice svg {
   display: block;
+  margin: 0 auto;
   fill: currentColor;
 }
 

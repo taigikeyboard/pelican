@@ -46,7 +46,6 @@ const INDEX_URL = "index.tsv.gz";
 const SCRIPT_URL = "script.tsv.gz";
 const INPUT_DELAY_MS = 120;
 const SHOWN_CANDIDATES = 12;
-const COPY_LABEL = "khóo-phih";
 const COPY_FEEDBACK_MS = 1500;
 
 function element<T extends HTMLElement>(id: string): T {
@@ -143,14 +142,16 @@ let converted = "";
 
 /** Copies the converted text, without the readings shown above the words. */
 async function copyText(text: string): Promise<void> {
+  let state = "copied";
   let feedback = "khóo-phih 好矣";
   try {
     await navigator.clipboard.writeText(text);
   } catch {
+    state = "failed";
     feedback = "khóo-phih 失敗";
   }
   if (text !== converted) return;
-  copy.textContent = feedback;
+  copy.dataset.state = state;
   copyStatus.textContent = feedback;
   clearTimeout(copyTimer);
   copyTimer = window.setTimeout(resetCopy, COPY_FEEDBACK_MS);
@@ -158,7 +159,7 @@ async function copyText(text: string): Promise<void> {
 
 function resetCopy(): void {
   clearTimeout(copyTimer);
-  copy.textContent = COPY_LABEL;
+  copy.dataset.state = "ready";
   copyStatus.textContent = "";
 }
 
