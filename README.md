@@ -1,4 +1,4 @@
-# Pelican — 台語羅馬字轉漢羅
+# Pelican — 台語羅馬字斷詞、漢羅合用轉換預測
 
 Taigi Han-Lo converter: romanized Taiwanese in, Hàn-Lô lām out.
 
