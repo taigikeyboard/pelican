@@ -1,6 +1,6 @@
 # 台語羅馬字斷詞、漢羅合用轉換器 (Taigi Segmenter)
 
-Type Taiwanese Hokkien (Taigi) in romanization and get it split into words
+Type Taiwanese (Taigi) in romanization and get it split into words
 and written in Hàn-Lô lām — each word in Hanji or in romanization, the way
 published Han-Lo text writes it — entirely in the browser. Input is Tâi-lô or
 Pe̍h-ōe-jī, with tone marks, tone digits or no tones, with or without spaces.
@@ -89,7 +89,7 @@ cargo run -p segmenter --example convert -- build/index.tsv guabehkhitsiahpng
 
 | Set | Input | Expected | Tests |
 |---|---|---|---|
-| Kautian | example sentences of the MOE Taiwanese Hokkien dictionary (教育部臺灣台語常用詞辭典), Kautian's Tâi-lô, from [taigi_typing](https://github.com/luke871016/taigi_typing)'s `exampleSentences.js` at the commit taigikeyboard pins as `corpus/taigi-typing` | Kautian's Hanji | word choice |
+| Kautian | example sentences of the MOE Taiwanese dictionary (教育部臺灣台語常用詞辭典), Kautian's Tâi-lô, from [taigi_typing](https://github.com/luke871016/taigi_typing)'s `exampleSentences.js` at the commit taigikeyboard pins as `corpus/taigi-typing` | Kautian's Hanji | word choice |
 | iCorpus | news lines of `icorpus_hanji` ([taigi-corpus](https://github.com/taigikeyboard/taigi-corpus), CC BY 4.0, Han / Tâi-lô edition by 薛丞宏), typed with their word-aligned Tâi-lô — the author's readings (會 `e7` stays `e7`) | the line's Hanji; words the author kept romanized are left out | word choice |
 | tsbp | 台文通訊BONG報 Han-Lo articles cut into words as `make script` cuts them; each Hanji word typed with one of its readings, drawn by its frequency share with a fixed seed | the author's Hanji, and each word in the author's script | word and script choice |
 

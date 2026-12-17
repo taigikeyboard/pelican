@@ -1,4 +1,4 @@
-//! Romanized Taiwanese Hokkien → words → Hanji or Hàn-Lô lām.
+//! Romanized Taiwanese → words → Hanji or Hàn-Lô lām.
 //!
 //! Input is TL or POJ, with tone marks, tone digits or no tones, with spaces
 //! and hyphens or none (`guabehkhitsiahpng`). Each romanized run becomes a
