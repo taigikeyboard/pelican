@@ -610,8 +610,9 @@ Results:
 - Desktop Chromium, Apple Silicon: a sentence of 36 letters shows 0.24 s after
   the last key, 0.12 s of it the typing delay; the page's own thread never
   waits over 12 ms while a sentence is typed. Not timed on a phone.
-- The live site sends the model compressed, 27.7 MB; loading shows megabytes,
-  since the full length is not announced.
+- The live site sends the model compressed, 27.7 MB, and does not announce the
+  full length; the progress bar takes it from `web/index.html`, which
+  `make page` checks against the model file.
 - The converter is never interrupted: what is typed meanwhile waits for the
   answer under way, and only the newest text is converted next. The whole text
   is read again on every edit, so 1,000 letters take 4.8 s each time.
@@ -620,8 +621,8 @@ Changes to the plan above:
 
 - The page needs wasm SIMD128 and module workers: Chrome 91, Firefox 114,
   Safari 16.4.
-- The credit is one line in the footer, with links to 會意, the licence and
-  `models/LICENSE.md`.
+- The page itself carries no credit line: the credit is in `models/LICENSE.md`,
+  deployed as `MODEL-LICENSE.md`, and in the README.
 - `make beam-speed` times the page's own wasm; the binding it had is gone.
 
 ### Word bigram (re-decide)

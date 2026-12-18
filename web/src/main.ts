@@ -55,6 +55,7 @@ function element<T extends HTMLElement>(id: string): T {
 
 const input = element<HTMLTextAreaElement>("input");
 const status = element<HTMLParagraphElement>("status");
+const progress = element<HTMLProgressElement>("progress");
 const copy = element<HTMLButtonElement>("copy");
 const copyStatus = element<HTMLSpanElement>("copy-status");
 const words = element<HTMLDivElement>("words");
@@ -187,18 +188,12 @@ function render(typed: string, output: Output): void {
   renderAnalysis(typed, output.edges);
 }
 
-function showLoading(loaded: number): void {
-  // In steps of 5 MB: a screen reader announces every change.
-  const megabytes = Math.floor(loaded / 5e6) * 5;
-  const text = `詞典和語言模型（約 35 MB）載入中… 已載入 ${megabytes} MB`;
-  if (status.textContent !== text) status.textContent = text;
-}
-
 /** Ends in an error: the worker, whose wasm may be broken, is not used again. */
 function showError(error: string): void {
   worker.terminate();
   input.removeEventListener("input", convertSoon);
   words.removeAttribute("aria-busy");
+  progress.hidden = true;
   status.hidden = false;
   status.textContent = `轉換器發生錯誤，請重新整理網頁：${error}`;
   status.classList.add("error");
@@ -227,10 +222,11 @@ function convertSoon(): void {
 worker.addEventListener("message", ({ data }: MessageEvent<Reply>) => {
   switch (data.kind) {
     case "loading":
-      showLoading(data.loaded);
+      progress.value = data.loaded;
       break;
     case "ready":
       status.hidden = true;
+      progress.hidden = true;
       convert();
       input.addEventListener("input", convertSoon);
       break;

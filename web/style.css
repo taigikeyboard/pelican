@@ -65,10 +65,17 @@ textarea {
 #status {
   color: var(--muted);
   font-size: 0.875rem;
+  margin-bottom: 0.25rem;
 }
 
 #status.error {
   color: #b3261e;
+}
+
+#progress {
+  width: 100%;
+  /* Apple system blue. */
+  accent-color: #007aff;
 }
 
 .words {
@@ -386,11 +393,13 @@ footer {
   color: var(--muted);
 }
 
+header a,
 footer a {
   color: inherit;
   transition: color 0.2s;
 }
 
+header a:hover,
 footer a:hover {
   color: var(--accent);
 }

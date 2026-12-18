@@ -5,8 +5,9 @@
 import init, { Converter } from "./pkg/segmenter_wasm.js";
 
 export type Reply =
-  /** Bytes of the language model so far. Of how many is not known: the site
-   *  sends it compressed, and announces only the compressed length. */
+  /** Bytes of the language model so far. Of how many is written in the page
+   *  (#progress): the site sends the model compressed, and announces only the
+   *  compressed length. */
   | { kind: "loading"; loaded: number }
   | { kind: "ready" }
   /** The `Output` of one posted text, as JSON. */

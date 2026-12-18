@@ -97,7 +97,7 @@ HUIYI := build/huiyi/tinylm.sjtl
 HUIYI_URL := https://github.com/Nanako0129/BopoMola/releases/download/sj-sr-10-31m/tinylm.sjtl
 HUIYI_SHA256 := ee109fb284cbd5fea8db825752fec5b8a08deb6541d772dc682091e2c99c70d4
 
-.PHONY: bench-wasm beam-speed build index script script-counts fetch-dictionary eval eval-kautian eval-icorpus eval-tsbp compare lm-data train-check wasm page bench huiyi serve test lint check-wasm-bindgen clean
+.PHONY: bench-wasm beam-speed build index script script-counts fetch-dictionary eval eval-kautian eval-icorpus eval-tsbp compare lm-data train-check wasm page bench huiyi serve test lint check-wasm-bindgen check-model-size clean
 
 build: index script-counts wasm page bench
 
@@ -213,7 +213,15 @@ $(TSC): package.json package-lock.json
 	npm ci --no-audit --no-fund
 	touch $@
 
-page: $(TSC) wasm
+# The page's progress bar ends at the model's size: both change together.
+check-model-size:
+	@size=$$(wc -c < models/hanlo.tslm | tr -d ' '); \
+	if ! grep -q "id=\"progress\" max=\"$$size\"" web/index.html; then \
+		echo "models/hanlo.tslm is $$size bytes: set it as the max of #progress in web/index.html" >&2; \
+		exit 1; \
+	fi
+
+page: check-model-size $(TSC) wasm
 	$(TSC) -p web
 	cp web/index.html web/style.css models/hanlo.tslm dist/
 	cp models/LICENSE.md dist/MODEL-LICENSE.md

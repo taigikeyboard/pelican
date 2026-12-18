@@ -34,10 +34,11 @@ function spans(text: string, edges: Edge[]): Span[] {
 export function normalizationTable(text: string, edges: Edge[]): HTMLTableElement | null {
   if (text.trim() === "") return null;
   const table = document.createElement("table");
-  const rows = ["輸入", "正規化"].map((label) => {
+  const rows = ["Input", "Normalized"].map((label) => {
     const row = table.insertRow();
     const head = document.createElement("th");
     head.scope = "row";
+    head.lang = "en";
     head.textContent = label;
     row.append(head);
     return row;

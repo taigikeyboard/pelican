@@ -7,19 +7,19 @@ import type { Edge } from "./main.js";
 /** The parts of an edge's cost, dearest first. */
 function costParts(edge: Edge): [number, string][] {
   if (edge.frequency === null) {
-    return [[edge.cost, `「${edge.surface}」沒有採用詞典的詞，照輸入保留`]];
+    return [[edge.cost, `“${edge.surface}” kept as typed, no dictionary word used`]];
   }
   const parts: [number, string][] = [
-    [edge.cost - edge.tone_cost, `詞頻 ${edge.frequency.toLocaleString("en")}（越常用越低）`],
+    [edge.cost - edge.tone_cost, `word frequency ${edge.frequency.toLocaleString("en")} (more frequent, lower cost)`],
   ];
-  if (edge.tone_cost > 0) parts.push([edge.tone_cost, "聲調和詞不同"]);
+  if (edge.tone_cost > 0) parts.push([edge.tone_cost, "tones differ from the word"]);
   return parts.sort((a, b) => b[0] - a[0]);
 }
 
 function spanLine(node: LatticeNode): string {
   const typed = node.edges.map((e) => e.surface).join("");
   const key = node.edges.map((e) => e.key).join(" ");
-  return `begin: ${node.edges[0]!.start} end: ${node.edges.at(-1)!.end} · 輸入 ${typed} · 正規化 ${key}`;
+  return `begin: ${node.edges[0]!.start} end: ${node.edges.at(-1)!.end} · input: ${typed} · normalized: ${key}`;
 }
 
 /** The description of `node`, which has at least one edge, as plain text. */
@@ -41,6 +41,6 @@ export function nodeDetail(node: LatticeNode): HTMLElement[] {
     return row;
   };
   for (const [cost, label] of node.edges.flatMap(costParts)) addRow(cost, label);
-  addRow(node.cost, "總成本（越低越好）").className = "total";
+  addRow(node.cost, "total cost (lower is better)").className = "total";
   return [span, table];
 }
