@@ -11,7 +11,8 @@
 // tone 1 or 4 once a text carries tone marks.
 //
 // <articles.js> is taigikeyboard's corpus/taigi-typing/articles.js; the line
-// lists are line numbers of the article's tailo, comma separated. Prints each
+// lists are line numbers of the article's tailo, comma separated; an empty
+// list ("") skips that take, and its mp4 may be left out. Prints each
 // take's typed text, the page's output and the article's Hanji for the same
 // lines, so the output can be checked against the original.
 //
@@ -29,8 +30,8 @@ import { execFileSync } from "node:child_process";
 import { chromium } from "playwright-core";
 
 const [, , source, id, tonelessPicks, tonedPicks, tonelessOut, tonedOut] = process.argv;
-if (!tonedOut) {
-  console.error("usage: node scripts/record-demo.mjs <articles.js> <article-id> <toneless-lines> <toned-lines> <toneless.mp4> <toned.mp4>");
+if (tonedPicks === undefined || (tonelessPicks && !tonelessOut) || (tonedPicks && !tonedOut)) {
+  console.error("usage: node scripts/record-demo.mjs <articles.js> <article-id> <toneless-lines> <toned-lines> [toneless.mp4] [toned.mp4]");
   process.exit(1);
 }
 const url = process.env.PELICAN_URL ?? "https://taigikeyboard.tw/pelican/";
@@ -42,7 +43,7 @@ if (!article?.tailo) {
   console.error(`record-demo: article ${id} in ${source} has no line-aligned tailo; pick one of type "mapped"`);
   process.exit(1);
 }
-const pickLines = (text, picks) => picks.split(",").map((i) => text.split("\n")[Number(i)]);
+const pickLines = (text, picks) => (picks ? picks.split(",").map((i) => text.split("\n")[Number(i)]) : []);
 const toneless = (text) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[ -]/g, "");
 const tonelessLines = pickLines(article.tailo, tonelessPicks).map(toneless);
 const tonedLines = pickLines(article.tailo, tonedPicks).map((line) => line.normalize("NFC"));
@@ -132,11 +133,12 @@ const shown = () =>
   page.evaluate(() =>
     [...document.querySelector("#words").childNodes].map((n) => (n.nodeName === "RUBY" ? n.firstChild.textContent : n.textContent)).join(""),
   );
-// One key at a person's pace: 120 to 220 ms apart, uneven as real typing is.
+// One key at a person's pace: mostly 70 to 150 ms apart, uneven as real typing
+// is, with now and then a short hesitation.
 const typeKeys = async (keys) => {
   for (const key of keys) {
     await page.keyboard.type(key);
-    await pause(120 + Math.random() * 100);
+    await pause(70 + Math.random() * 80 + (Math.random() < 0.12 ? 120 + Math.random() * 180 : 0));
   }
 };
 const clear = async () => {
@@ -144,78 +146,81 @@ const clear = async () => {
   await page.keyboard.press("ControlOrMeta+A");
   await page.keyboard.press("Backspace");
 };
+const report = (title, typed, output, picks) => `== ${title}\n${typed}\n\n${output}\n\n${pickLines(article.hanji, picks).join("\n")}\n`;
+
+// Take 1: toneless and unbroken, on the plain keyboard.
+const recordToneless = async () => {
+  await startTake();
+  await pause(1000);
+  for (const [index, line] of tonelessLines.entries()) {
+    if (index > 0) {
+      await page.keyboard.press("Enter");
+      await pause(450);
+    }
+    await typeKeys(line);
+  }
+  await answered();
+  const output = await shown();
+  await holdResult();
+  await finishTake(tonelessOut);
+  console.log(report("toneless, unbroken", tonelessLines.join("\n"), output, tonelessPicks));
+};
+
+// Take 2: the extension switched on for this tab, as its toolbar popup does.
+const recordToned = async () => {
+  await startTake();
+  await pause(1000);
+  const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
+  const popup = await context.newPage();
+  await popup.goto(`chrome-extension://${new URL(worker.url()).host}/popup.html?tab=${tabId}`);
+  await popup.locator("#status:not(:empty)").waitFor();
+  await popup.locator("#turn-on").click().catch(() => {}); // the popup closes itself once answered
+  await page.bringToFront();
+  await box.click();
+  await page.locator("taigi-keyboard #chip[data-state=taigi]").waitFor({ state: "attached", timeout: 30000 });
+  await pause(1200);
+  for (const [index, line] of tonedLines.entries()) {
+    if (index > 0) {
+      await page.keyboard.press("Enter");
+      await pause(450);
+    }
+    for (const [position, word] of line.split(" ").entries()) {
+      if (position > 0) {
+        await page.keyboard.press("Space");
+        await pause(180);
+      }
+      await typeKeys(keysFor(word));
+      await pause(600);
+      const listed = await page.locator("taigi-keyboard #candidates li").allTextContents();
+      const match = listed.find((text) => squash(text.slice(1)) === squash(word));
+      if (!match) {
+        throw new Error(`record-demo: no candidate for "${word}" (keys ${keysFor(word)}); listed ${JSON.stringify(listed)}`);
+      }
+      await page.keyboard.press(match === listed[0] ? "Enter" : match[0]);
+      await pause(300);
+    }
+  }
+  const typed = await box.inputValue();
+  if (squash(typed) !== squash(tonedLines.join(""))) {
+    throw new Error(`record-demo: the field holds ${JSON.stringify(typed)}, not the article's lines`);
+  }
+  await answered();
+  const output = await shown();
+  await holdResult();
+  await finishTake(tonedOut);
+  console.log(report("toned, through TaigiKeyboard", typed, output, tonedPicks));
+};
 
 await page.goto(url);
 await page.waitForFunction(() => document.querySelector("#status").hidden && !document.querySelector("#words").ariaBusy, null, { timeout: 120000 });
 await box.evaluate((e) => { e.rows = 6; });
-await clear();
-await pause(400);
-await startTake();
-await pause(1000);
-
-// Take 1: toneless and unbroken, on the plain keyboard.
-const tonelessText = tonelessLines.join("\n");
-for (const [index, line] of tonelessLines.entries()) {
-  if (index > 0) {
-    await page.keyboard.press("Enter");
-    await pause(450);
-  }
-  await typeKeys(line);
+for (const [lines, record] of [[tonelessLines, recordToneless], [tonedLines, recordToned]]) {
+  if (lines.length === 0) continue;
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await clear();
+  await pause(400);
+  await record();
 }
-await answered();
-const tonelessOutput = await shown();
-await holdResult();
-await finishTake(tonelessOut);
-
-// Take 2: switch the extension on for this tab, as its toolbar popup does.
-await page.evaluate(() => window.scrollTo(0, 0));
-await clear();
-await pause(400);
-await startTake();
-await pause(1000);
-const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true }))[0].id);
-const popup = await context.newPage();
-await popup.goto(`chrome-extension://${new URL(worker.url()).host}/popup.html?tab=${tabId}`);
-await popup.locator("#status:not(:empty)").waitFor();
-await popup.locator("#turn-on").click().catch(() => {}); // the popup closes itself once answered
-await page.bringToFront();
-await box.click();
-await page.locator("taigi-keyboard #chip[data-state=taigi]").waitFor({ state: "attached", timeout: 30000 });
-await pause(1200);
-
-for (const [index, line] of tonedLines.entries()) {
-  if (index > 0) {
-    await page.keyboard.press("Enter");
-    await pause(450);
-  }
-  for (const [position, word] of line.split(" ").entries()) {
-    if (position > 0) {
-      await page.keyboard.press("Space");
-      await pause(180);
-    }
-    await typeKeys(keysFor(word));
-    await pause(600);
-    const listed = await page.locator("taigi-keyboard #candidates li").allTextContents();
-    const match = listed.find((text) => squash(text.slice(1)) === squash(word));
-    if (!match) {
-      throw new Error(`record-demo: no candidate for "${word}" (keys ${keysFor(word)}); listed ${JSON.stringify(listed)}`);
-    }
-    await page.keyboard.press(match === listed[0] ? "Enter" : match[0]);
-    await pause(300);
-  }
-}
-const tonedTyped = await box.inputValue();
-if (squash(tonedTyped) !== squash(tonedLines.join(""))) {
-  throw new Error(`record-demo: the field holds ${JSON.stringify(tonedTyped)}, not the article's lines`);
-}
-await answered();
-const tonedOutput = await shown();
-await holdResult();
-await finishTake(tonedOut);
 await context.close();
 for (const directory of [profile, extension]) rmSync(directory, { recursive: true, force: true });
-
-const report = (title, typed, output, picks) => `== ${title}\n${typed}\n\n${output}\n\n${pickLines(article.hanji, picks).join("\n")}\n`;
-console.log(report("toneless, unbroken", tonelessText, tonelessOutput, tonelessPicks));
-console.log(report("toned, through TaigiKeyboard", tonedTyped, tonedOutput, tonedPicks));
-console.log(`wrote ${tonelessOut} and ${tonedOut}`);
+console.log(`wrote ${[tonelessPicks && tonelessOut, tonedPicks && tonedOut].filter(Boolean).join(" and ")}`);
